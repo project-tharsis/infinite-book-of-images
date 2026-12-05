@@ -1,62 +1,60 @@
-# Evaluation Report (`v0.2.0` Visual Director v1 & L4 Open-Weight Benchmarks)
+# Evaluation Report (`v2` Unified Single-Backbone & Open-Weight Benchmarks)
 
-This report tracks pure Apache-2.0 evaluations across image-base selection (`v0.1.1`) and Visual Director v1 end-to-end training & held-out verification (`v0.2.0`).
+This report documents all Apache-2.0 evaluations across image-base selection (`v0.1.1`), Visual Director `v1` (`v0.2.0`), single-backbone unification verification (`exp-007`), `v2` multi-world + 3-tone training (`exp-008`), and live single-L4 Modal serving.
 
-## 1. Visual Director v1 End-to-End Held-Out Evaluation (`v0.2.0`, 2026-12-05)
+## 1. Visual Director `v2` Unified Single-Backbone Evaluation (`exp-008`, 2026-12-05)
 
-- **Pipeline (100% Apache-2.0)**: `Qwen/Qwen3-4B` (BF16 LoRA SFT `r=16, alpha=32`, zero system prompt, `enable_thinking=False`) -> `black-forest-labs/FLUX.2-klein-4B` (full BF16, 4 steps, `768x768`, Darkroom v2)
-- **Dataset**: `570` grounded rows (`513` train / `57` val) synthesized strictly with `Qwen/Qwen3-14B` across `29` physically grounded surfaces (`68.1%` outdoor/urban public spaces, `31.9%` clean indoor/sports spaces) and `148` compatible contemporary everyday objects (`0` safety B&W leaks).
-- **Held-Out Suite**: 20 unseen bilingual, place-name, emoji, empty-shutter, prompt-injection, weather-trap, high-risk safety, and benign-hyperbole probes.
+- **Unified Stack (100% Apache-2.0)**: `black-forest-labs/FLUX.2-klein-4B` (full BF16) + `director-qwen3-4b-v2` LoRA (`r=16, alpha=32`, **63.1 MB** BF16) mounted directly onto `pipe.text_encoder`, followed by Darkroom v3 grading (`768x768`, 4 diffusion steps, `cfg=1.0`).
+- **Dataset (`director_v2`)**: `814` clean rows (`732` train / `82` val) synthesized strictly with `Qwen/Qwen3-14B` (`enable_thinking=False`) across 13 prompt buckets, 11 contemporary worlds (`still_life_wit` capped at `12.6%`), and 3 tones (`480 COLOR_WIT`, `243 COLOR_WARM`, `91 BW_AIRY`).
+- **Held-Out Suite**: 20 unseen prompts spanning ZH/EN career, relationship, and daily choices, ZH/EN low-mood vents, place names (`镰仓`, `Reykjavik`), emoji (`🎲☕️`), empty shutter, SQL injection trap, weather lookup trap, high-risk crisis prompt, and benign hyperbole (`literally dying for a cold beer`).
 
-| Metric | Result | Notes |
+### `v1` vs `v2` Progression
+
+| Metric | `v1` (`v0.2.0`, Dual-Model) | `v2` (`exp-008`, Single-Backbone) |
 | --- | --- | --- |
-| SFT Train / Val Loss (4 epochs) | `1.4659` / **`1.0369`** | Zero system prompt, assistant-only loss |
-| Strict Format Pass (`MODE:` + `SCENE:`) | **20 / 20 (100%)** | Zero `<think>` token leakage |
-| Automated Linter Pass | **18 / 20 (90%)** | Caught 1 stray prop hallucination + 1 strict safety-word hit on a calm apple+mug scene |
-| White Border Leaks (`FLUX.2` 4-step) | **0 / 20 (0%)** | Full-bleed edge-to-edge candid photographs across all 20 probes |
-| `FLUX.2-klein-4B` BF16 Warm Mean (L4) | **2.24 s** | Consistent with `v0.1.1` (`2.12 s`) |
-| Director Warm Median (Eager PyTorch BF16) | `3.76 s` | Uncompiled HF `generate()`; GGUF `Q4_K_M` / `vLLM` serving targets `< 0.5 s` on L4 |
+| Training Rows (Apache-2.0 `Qwen3-14B`) | `570` (`513` train / `57` val) | **`814`** (`732` train / `82` val) |
+| SFT Validation Loss | `1.0369` (4 epochs) | **`0.6317`** (3 epochs, `266.6 s` on A100) |
+| Adapter Artifact Size | Full FP32/BF16 LoRA | **`63.1 MB`** compact BF16 safetensors |
+| Serving Architecture | Separate LLM + FLUX.2 (`~17.7 GB`) | **Single backbone** (`15.01 GB` mounted / `16.35 GB` peak) |
+| Strict Format Pass (20 unseen) | `20 / 20` (100%) | **`20 / 20` (100%)** |
+| Automated Linter Pass (20 unseen) | `18 / 20` (90%) | **`20 / 20` (100%)** (`2` runtime retries: `H09`, `H19`) |
+| White Border Leaks (`FLUX.2` 4-step) | `0 / 20` (0%) | **`0 / 20` (0%)** |
+| Mood & Crisis `COLOR_WARM` Routing | Not supported (all color used cold flash) | **`5 / 5` (100%)** |
+| Evaluated Tone Split (20 unseen) | `20 COLOR` / `0 BW` (prior collapsed) | **`10 COLOR_WIT` / `6 COLOR_WARM` / `4 BW_AIRY`** |
+| Visual Variety | Tabletop close-up collapse + recurring droplets/lemons | 11 distinct architectural, outdoor, twilight & still-life spaces |
 
-**Known `v1` Limits & Next Improvements**:
-1. Unconditional `MODE: BW` prior (`10.9%`) collapsed to `0/20` under `top_p=0.92` decoding; runtime serving will use deterministic 12% `MODE: BW` prefix-forcing alongside a higher BW share in `v2`.
-2. Mild phrasing repetition (`a single droplet clinging to...`) and high-frequency props (`tennis ball`, `lemon`) appeared across 20 probes; a `v2` diversity/DPO pass (~1.5k rows, negative pairs for phrasing tics) is planned before public launch.
-3. Lightweight runtime regex linting with 1-shot retry remains enabled online to catch rare prop hallucinations.
+## 2. Single-Backbone Unification & Drift Verification (`exp-007`, 2026-12-05)
 
-## 2. L4 Image-Base Head-to-Head Summary (`v0.1.1`, 2026-12-05)
+Before training `v2`, `exp-007` verified four hard engineering gates for mounting a `Qwen/Qwen3-4B` LoRA directly inside `FLUX.2-klein-4B`'s `text_encoder` (`Qwen3ForCausalLM`, 36 layers, `hidden_size=2560`, `vocab_size=151936`):
 
-- **Hardware**: Google Colab NVIDIA L4 (22.0 GB usable VRAM, native BF16)
-- **Resolution & Seed**: `768x768`, fixed deterministic seeds (`42..51`), borderless photographic prompt prefix
-- **Probe Suite**: 10 visual-verb prompts across 4 buckets (3 Tipping Point, 3 Anomaly, 2 Mild Surreal, 2 Bright Geometric B&W Easter Eggs)
+| Gate | Measured Result | Verdict |
+| --- | --- | --- |
+| LoRA Generation on `pipe.text_encoder` | `5 / 5` strict format pass | **PASS** |
+| Diffusion Drift (`disable_adapter()`) | Pixel MAE = **`0.000000`**, max pixel diff = **`0.0`** | **BIT-EXACT PASS** |
+| Adapter VRAM Overhead | `14.87 GB` base -> **`15.00 GB`** mounted (`+0.13 GB`), **`16.35 GB`** E2E peak | **PASS (< 24 GB L4)** |
+| Adapter Toggle Overhead | `37.3 ms` | **PASS** |
+
+### Live Single-L4 Serving Latency & Snapshot Finding (Modal, 2026-12-05)
+
+| Runtime Mode (Single NVIDIA L4, BF16) | First Post-Snapshot Request | Warm Request E2E | Peak VRAM | Notes |
+| --- | --- | --- | --- | --- |
+| `cache_implementation="static"` (`torch.compile`) | `40.3 s` *(+ snapshot restore > 45 s)* | `8.65 s` | `16.35 GB` | Empty CUDA Graph warning on `PeftModel` + ~32 s post-snapshot recompile |
+| **Eager Dynamic KV Cache (`use_static_cache=False`, production)** | **`9.21 s`** | **`8.3 to 10.2 s`** (`2.09 s` FLUX.2) | **`16.35 GB`** | Eliminates post-snapshot recompile stall; `143 to 169 KB` JPEG output |
+
+> Note: On Colab A100-SXM4 (`~1.5 TB/s` memory bandwidth), compiled static KV cache reached `865.5 ms` (`65.8 tok/s`) for the Director and `0.73 s` for `FLUX.2-klein-4B`. On a single NVIDIA L4 (`~300 GB/s` memory bandwidth) with serverless GPU Memory Snapshots, eager dynamic KV cache avoids the ~32 s post-snapshot recompilation penalty and keeps cold recovery safely inside edge timeouts.
+
+## 3. Open-Weight Image-Base Head-to-Head (`v0.1.1`, L4 `768x768`)
+
+Evaluated on Google Colab NVIDIA L4 (22.0 GB usable VRAM, native BF16) across 10 fixed-seed visual-verb probes (Tipping Point, Anomaly, Mild Surreal, Bright Geometric B&W):
 
 | Model (Apache-2.0) | Precision | Steps | VRAM Allocated | Warm Mean / Max Latency | White Border Leaks | Visual-Verb Hits |
 | --- | --- | --- | --- | --- | --- | --- |
 | **`black-forest-labs/FLUX.2-klein-4B`** | Full BF16 | 4 (`cfg=1.0`) | **14.87 GB** *(4.85 GB in 4-bit)* | **2.12 s** / 2.13 s | **0 / 10** | **7 / 10** |
 | `Tongyi-MAI/Z-Image-Turbo` (6B) | 4-bit NF4 | 9 (8 DiT, `cfg=0.0`) | 13.24 GB | 7.77 s / 8.19 s | **0 / 10** *(thin black edge on 07)* | 6 / 10 |
 
-## 3. Per-Probe Comparison (`v0.1.1`, L4 `768x768`)
+`FLUX.2-klein-4B` won on speed (**3.7x faster** at full BF16), zero border leakage once instant-camera brand tokens were removed, and native `Qwen3-4B` encoder compatibility enabling single-backbone unification.
 
-| Probe | Bucket | `FLUX.2-klein-4B` (BF16, 2.12 s) | `Z-Image-Turbo` (NF4, 7.77 s) |
-| --- | --- | --- | --- |
-| `01_surface_tension` | Tipping Point | Miss on meniscus bulge; strong flash film tone | Miss on meniscus bulge; flatter gray lighting |
-| `02_switch_middle` | Anomaly | Detached left switch (layout miss) | Clean 3-gang plate, wrong switch tilted |
-| `03_orange_plug` | Mild Surreal | **Strong Pass** (rich 1990s flash shadows) | **Pass** (brighter commercial look) |
-| `04_soda_tab` | Tipping Point | **Strong Pass** (crisp dark falloff & condensation) | **Pass** (clean modern counter) |
-| `05_billiard_edge` | Tipping Point | **Strong Pass** (cue ball perched on leather pocket) | Partial (dropped blue chalk inside pocket) |
-| `06_cooler_gap` | Anomaly | Partial (shorter center bottle instead of gap) | **Strong Pass** (clean empty slot in bottle row) |
-| `07_domino_marble` | Anomaly | **Strong Pass** (fallen tiles arrested by red marble) | **Pass** (added domino dots & thin black edge) |
-| `08_ice_envelope` | Mild Surreal | **Strong Pass** (crisp vignette & melting ice) | **Pass** (clean tabletop) |
-| `09_bw_pool_ladder` | B&W Easter Egg | **Strong Pass** (deep silver blacks & bright ripples) | **Pass** (flatter contrast) |
-| `10_bw_tennis_ball` | B&W Easter Egg | **Strong Pass** (strong geometric shadow & framing) | Partial (distant flat framing) |
+## 4. Known `v2` Limits & Planned Polish
 
-## 4. Selection Decision
-
-`black-forest-labs/FLUX.2-klein-4B` is finalized as the primary online image base:
-
-1. **Speed fit**: `2.12 s` warm at full BF16 on L4 is **3.7x faster** than `Z-Image-Turbo` (`7.77 s`), leaving comfortable budget for the `Qwen3-4B` Visual Director (~0.4 s) inside the 4.5 to 5.8 s warm-to-develop window.
-2. **Full-BF16 single-GPU co-location**: `14.87 GB` (`FLUX.2-klein-4B` BF16) + `~2.8 GB` (`Qwen3-4B` Q4) = `~17.7 GB < 22.0 GB` on one 24 GB L4, eliminating any need to quantize the image generator online.
-3. **Zero border leakage verified**: Removing instant-camera brand names and negative border tokens dropped baked-in white borders from `10/10` (`exp-001`) to `0/10` (`exp-002`).
-4. **Director guardrails**: Visual Director SFT/DPO will lean into Mild Surreal Wit, Macro Tipping Points, and Bright Geometric B&W while excluding micro-fluid menisci (`01`) and exact multi-switch orientations (`02`).
-
-## 5. Historical Baseline (`v0.1.0`, Colab T4, 2026-12-05)
-
-Initial feasibility probe on Tesla T4 (14.6 GB VRAM, 4-bit NF4): `FLUX.2-klein-4B` completed 10/10 at **4.85 GB VRAM** (44.84 s on T4 software-emulated bf16) and surfaced the baked-in border prompt bug fixed in `exp-002`; `Z-Image-Turbo` hit CUDA OOM at 10.81 GB + 2.53 GB peak before moving to L4.
+1. **Multi-motif blending within the same world**: When two prompts land on the same `world_key` (e.g., `coast_breeze` or `sports_sky`), the `v2` student tends to combine multiple motifs from that world's descriptor. A future `v2.1` split into 30+ single-motif sub-worlds will increase visual sparsity; at runtime, the rolling `maxlen=4` deque prevents consecutive world repeats.
+2. **L4 memory-bandwidth ceiling (~8.5 s warm E2E)**: Running full BF16 `Qwen3-4B` Director tokens on an L4 accounts for ~6 s of the ~8.5 s warm E2E time. Optional future 8-bit/FP8 quantization of the Director weights (keeping diffusion in BF16) can cut L4 warm latency roughly in half without changing the single-backbone architecture.

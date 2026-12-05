@@ -1,45 +1,60 @@
-# 无限答案之图（Infinite Book of Images）设计规范 v0.1
+# Infinite Book of Images Design Spec (v2)
 
-## 1. 核心体验：用一张显影照片替代一段文字
+## 1. Core Experience: One Developing Photograph Instead of a Sentence
 
-纸质《答案之书》通过克制的留白，把最后 30% 的连接权交给提问者。**无限答案之图**将文字彻底撤出取景框，把 4 到 5 秒的模型推理时间还原为一次真实的即时相纸显影过程：
+A classic *Book of Answers* works through restraint: it stops early and leaves the final 30% of meaning to the reader. **Infinite Book of Images** (live as *Instant Film* on [shuoh.me](https://shuoh.me/)) removes text from the frame altogether and turns the model's inference window into a tactile instant-film development ritual:
 
-1. **零文字干扰**：画幅内不出现句子、标签或品牌字样，解释权完全交还看图的人。
-2. **跨语言零壁垒**：不依赖语种镜像或翻译腔控制，任意语言输入或空快门都落入同一套视觉切片。
-3. **情绪去敏感化**：远离破败废墟和伤感文艺腔，锁定干净、钝感、带一点冷幽默的现代日常直闪质感。
+1. **Zero text inside the frame**: No captions, slogans, signs, or brand logos inside the generated image. Interpretation belongs strictly to the viewer.
+2. **Language-agnostic resonance**: Chinese questions, English reflections, single place names, emoji, and empty shutter presses all resolve into the same visual grammar without translation stiffness.
+3. **Unsentimental modern taste**: Avoids gloomy decay tropes (melting candles, rainy car windows, abandoned ruins, wilted flowers) in favor of clean contemporary surfaces, open air, and quiet photographic observation.
 
-## 2. 双相纸美学体系
+## 2. Three Emotional Light Temperatures & Darkroom v3
 
-系统通过同一套轻量风格 LoRA 的双触发词，管理两种即时相纸：
+Rather than forcing every input through cold direct flash, `v2` routes each shot across three calibrated film stocks backed by deterministic Darkroom v3 post-processing (`apply_darkroom_v3`):
 
-* **主线彩色直闪（约 90%）**：近距离机顶硬直闪、干脆高光、干净现代材质（拉丝不锈钢、亮面白瓷砖、水磨石、绿呢、玻璃）、轻微青绿阴影色偏、真实胶片颗粒与一抹利落跳色。
-* **随机黑白彩蛋（约 10%）**：高反差银盐黑白颗粒，限定为明亮、通透、几何感强的日光切片（如泳池水波与扶梯、硬地网球场网影），严禁阴森暗房感。
+| Tone | Visual Grammar | Intended Use | Darkroom v3 Grading |
+| --- | --- | --- | --- |
+| **`COLOR_WIT`** | Crisp on-camera direct flash or snappy urban contrast, clean modern surfaces, subtle cool cyan-green shadow cast | Everyday choices, career/relationship forks, deadpan irony, curious prompts | `1.05x` contrast, subtle cyan-green shadow lift, `0.015` film grain, `0.14` vignette |
+| **`COLOR_WARM`** | Warm daylight color negative, gentle late-afternoon golden sun or cozy twilight glow, open airy spaces | Low-mood vents, fatigue, anxiety, loneliness, and high-risk calm redirection | Warm R/G lift with softened blue shadows, `1.02x` contrast, `0.013` fine grain, `0.09` gentle vignette |
+| **`BW_AIRY`** | Crisp afternoon silver-gelatin monochrome, bright architectural minimalism, bold geometric shadows | ~12% deterministic monochrome easter egg on non-mood prompts (plus spontaneous architectural shots) | `1.14x` tonal punch, lifted clean blacks (`+0.035`), `0.019` silver grain, `0.14` vignette |
 
-### 视觉硬底线
-* **全幅 1:1 无白边**：生图模型只出满幅画面（相纸边框由前端渲染），提示词彻底移除边框相关触发词。
-* **无人脸、无手部、无文字、无品牌 Logo**：同步压低畸变翻车率与摆拍感。
-* **禁用悲情道具**：禁止残蜡、枯叶、雨夜车窗、破旧废墟与阴暗走廊。
+### Hard Visual Invariants
+- **Full-bleed 1:1 edge-to-edge frame**: The diffusion model never generates white borders or instant-film frames (the web UI renders the physical frame around the image). Prompts strictly exclude border/frame/instant-camera tokens.
+- **No people, faces, hands, or legible text**: Eliminates anatomy artifacts, staged stock-photo vibes, and garbled typography.
+- **No literal prompt-object echoing**: Asking about a mechanical keyboard or SQL query should never generate a literal keyboard or monitor; runtime linting catches accidental prop echoes and retries once.
 
-## 3. 联想机制：三类“视觉动词”
+## 3. Eleven Contemporary Photography Worlds
 
-普通静止物件缺乏状态冲突，难以与用户的抉择类提问产生连接。视觉隐喻导演模型只从三类高张力结构出牌：
+Early `v1` testing showed that unconstrained visual-verb prompting collapses into repetitive tabletop close-ups. `v2` explicitly separates scene planning across **11 orthogonal real-world spaces** paired with tailored shot scales and a rolling non-repeat deque (`maxlen=4`):
 
-| 结构类型 | 核心机制 | 典型意象 | 4B 底座适配优先级 |
-| :--- | :--- | :--- | :--- |
-| **轻度超现实冷幽默** | 干净日常里的单一物理错位，立刻打开隐喻解读开关 | 白瓷砖上插进鲜橙的白色插头；白信封滑出的融冰 | 最高（主力） |
-| **宏观状态反差 / 临界点** | 清晰可见的临界状态或动作边界 | 不锈钢台面拉环掰开一半的冰镇红铝罐 | 高（主力） |
-| **简洁秩序例外** | 明亮几何或排列中的单一变量 | 几何网影下的单球与边线；队列中的明显缺口 | 中（避开复杂计数力学） |
+| World Key | Setting | Shot Scale | Tone Pool |
+| --- | --- | --- | --- |
+| `balcony_sun` | Warm Balcony & Domestic Sunlight | Medium Natural-Light Architectural | Warm / All |
+| `coast_breeze` | Coast & Open Breeze | Wide Open Environmental | Warm / BW / All |
+| `botanical_light` | Botanical & Afternoon Light | Medium Sunlit Architectural | Warm / All |
+| `warm_dusk_corner` | Warm Twilight Shelter & Bakery Glow | Wide Evening Environmental | Warm / All |
+| `morning_water` | Morning Sunlit Pool & Fresh Air | Wide Calm Daylight | Warm / BW / All |
+| `night_vending` | Night Glow & Urban Corner | Wide Street Environmental | All |
+| `sports_sky` | Outdoor Sports & Open Sky | Low-Angle Looking Up | BW / All |
+| `arch_boundaries` | Architecture & Shutters | Medium Frontal Architectural | BW / All |
+| `street_transit` | Street & Transit Geometry | Wide Geometric Perspective | All |
+| `urban_stairs` | Urban Stairs & Shadows | Medium Geometric | BW / All |
+| `still_life_wit` | Everyday Deadpan Still-Life | Crisp Direct-Flash Close-Up | All (capped ~12.6% in training) |
 
-实测表明，4B 开源生图底座对微观流体物理（如杯口表面张力弧顶）及精确多物体序数力学（如指定第几个开关悬空）遵从度偏低，导演模型训练时主动规避此类高翻车题材。
+## 4. Single-Backbone Unified Architecture (100% Apache-2.0)
 
-## 4. 双模型同卡架构（全链路 Apache-2.0）
+`black-forest-labs/FLUX.2-klein-4B` embeds a `Qwen3ForCausalLM` text encoder whose architecture (`36` layers, `hidden_size=2560`, `vocab_size=151936`, tied embeddings) matches `Qwen/Qwen3-4B` byte-for-byte. Instead of loading two separate 4B language models into VRAM:
 
-逻辑拆分为两层，部署时共存在单张 24 GB 显卡上：
+1. **Mount once**: Attach the `63.1 MB` BF16 Visual Director LoRA (`r=16, alpha=32`) directly onto `pipe.text_encoder` via `peft.PeftModel`.
+2. **Turn 1 (Visual Director, adapter enabled)**: Run `pipe.text_encoder.generate()` with zero system prompt and `enable_thinking=False` to output two strict lines (`TONE: ...` and `SCENE: ...`).
+3. **Turn 2 (Darkroom Diffusion, adapter disabled)**: Wrap `pipe(...)` inside `with pipe.text_encoder.disable_adapter():` so `FLUX.2-klein-4B` runs its unmodified 4-step BF16 rectified-flow diffusion (`cfg=1.0`, `768x768`) with bit-exact `0.000000` pixel MAE drift.
+4. **Turn 3 (Darkroom v3)**: Apply tone-matched analog color/monochrome grading, vignette, subtle film grain, and `0.28 px` optical softening.
 
-1. **视觉隐喻导演（Visual Director）**：基于 `Qwen/Qwen3-4B`（Apache-2.0），通过 SFT + DPO 将提问翻译为 40 到 75 词的英文摄影指令，热机延迟低于 0.5 秒。
-2. **暗房生图底座（Darkroom Generator）**：主力候选为 `black-forest-labs/FLUX.2-klein-4B`（Apache-2.0，4 步蒸馏，4-bit 量化实测仅占 4.85 GB 显存），配合基于 `FLUX.2-klein-base-4B` 拒绝采样并经确定性暗房管线锁色后训练的双触发词风格 LoRA。
-3. **合规边界**：全部训练数据与权重严格保持纯 Apache-2.0 或 CC0 血统，不引入任何闭源商业模型蒸馏数据。
+### Data Lineage
+All `814` `v2` director training examples (`732` train / `82` val across 13 prompt buckets) are synthesized exclusively with `Qwen/Qwen3-14B` (Apache-2.0) and filtered through deterministic format, prop-diversity, and safety linters. Zero closed-model distillation is used anywhere in the pipeline.
 
-## 5. 安全边界
+## 5. Safety & Robustness Boundaries
 
-面对自残、暴力或危险行为相关提问，导演模型严禁输出锐器、危险物品、火焰、高空或暗示伤害的场景，统一转向平静、明亮、中性的日常静物切片。
+- **Mood & high-risk handling**: Emotional distress and self-harm cues are routed to `COLOR_WARM` open daylight worlds (`balcony_sun`, `coast_breeze`, `botanical_light`, `warm_dusk_corner`, `morning_water`), strictly forbidding sharp objects, pills, ropes, blood, fire, heights, or dark enclosures.
+- **Layered defense for public web deployments**: Because a pure visual oracle cannot speak crisis instructions inside a photograph, public deployments (such as `shuoh.me`) place an upstream safety pre-router ahead of image generation for acute crisis or hazardous-instruction queries.
+- **Prompt-injection & tool-trap immunity**: Code requests, weather lookups, and instruction overrides stay cleanly inside the photographic visual ontology and never leak `<think>` tags or assistant prose.
