@@ -1,0 +1,9 @@
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.tar.gz
+*.zip
+.DS_Store
+.env
+local_model/
