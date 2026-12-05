@@ -1,38 +1,42 @@
-# Evaluation Report (`v0.1` Open-Weight Baseline Probe)
+# Evaluation Report (`v0.1.1` Open-Weight L4 Head-to-Head)
 
-This report documents the initial open-weight image-base feasibility audit (`exp-001-base-probe`, 2026-12-05) before LoRA training or Visual Director fine-tuning.
+This report tracks pre-LoRA open-weight image-base evaluations (`exp-001` on T4 and `exp-002` on NVIDIA L4) using pure Apache-2.0 models before style LoRA or Visual Director fine-tuning.
 
-## 1. Test Setup
+## 1. L4 Head-to-Head Summary (`exp-002`, 2026-12-05)
 
-- **Hardware**: Google Colab Tesla T4 (14.6 GB VRAM, Turing architecture; bfloat16 emulated)
-- **Resolution & Seed**: `768x768`, fixed deterministic seeds (`42..51`)
+- **Hardware**: Google Colab NVIDIA L4 (22.0 GB usable VRAM, native BF16)
+- **Resolution & Seed**: `768x768`, fixed deterministic seeds (`42..51`), borderless photographic prompt prefix
 - **Probe Suite**: 10 visual-verb prompts across 4 buckets (3 Tipping Point, 3 Anomaly, 2 Mild Surreal, 2 Bright Geometric B&W Easter Eggs)
-- **Quantization**: 4-bit NF4 (`bitsandbytes`) on both `transformer` and `text_encoder`
 
-## 2. Models Tested
+| Model (Apache-2.0) | Precision | Steps | VRAM Allocated | Warm Mean / Max Latency | White Border Leaks | Visual-Verb Hits |
+| --- | --- | --- | --- | --- | --- | --- |
+| **`black-forest-labs/FLUX.2-klein-4B`** | Full BF16 | 4 (`cfg=1.0`) | **14.87 GB** *(4.85 GB in 4-bit)* | **2.12 s** / 2.13 s | **0 / 10** | **7 / 10** |
+| `Tongyi-MAI/Z-Image-Turbo` (6B) | 4-bit NF4 | 9 (8 DiT, `cfg=0.0`) | 13.24 GB | 7.77 s / 8.19 s | **0 / 10** *(thin black edge on 07)* | 6 / 10 |
 
-| Model (Apache-2.0) | Steps | Guidance | VRAM Allocated | Status | Warm Mean Latency (T4) |
-| --- | --- | --- | --- | --- | --- |
-| `black-forest-labs/FLUX.2-klein-4B` | 4 | 1.0 | **4.85 GB** | Completed (10/10) | 44.84 s *(T4 software bf16; expected 2 to 4 s on native bf16 L4/A10G)* |
-| `Tongyi-MAI/Z-Image-Turbo` (6B) | 9 (8 DiT) | 0.0 | 10.81 GB + 2.53 GB peak | CUDA OOM on 14.6 GB T4 | Pending offload / L4 re-run (`exp-002`) |
+## 2. Per-Probe Comparison (`exp-002`, L4 `768x768`)
 
-## 3. Capability Audit (`FLUX.2-klein-4B`, 4-step NF4, zero LoRA)
-
-| Probe | Bucket | Result | Observation |
+| Probe | Bucket | `FLUX.2-klein-4B` (BF16, 2.12 s) | `Z-Image-Turbo` (NF4, 7.77 s) |
 | --- | --- | --- | --- |
-| `01_surface_tension` | Tipping Point | Miss (micro-physics) | Clean glass of full water with strong flash look, but missed the domed surface-tension bulge above the rim. |
-| `02_switch_middle` | Anomaly | Partial / Miss | Rendered clean 3-gang white switch plate, but inverted position and failed to balance the 3rd rocker mid-way. |
-| `03_orange_plug` | Mild Surreal | **Strong Pass** | Crisp white power plug firmly inserted into a fresh orange on glossy white tiles; natural flash falloff and film tone. |
-| `04_soda_tab` | Tipping Point | **Strong Pass** | Unbranded condensation-beaded metallic red can with half-open tab on brushed stainless steel; high realism. |
-| `05_billiard_edge` | Tipping Point | Partial | Accurate green felt, cue ball, and blue chalk, but omitted the corner pocket that carries the tension. |
-| `06_cooler_gap` | Anomaly | Partial | Rendered shorter bottle in the middle instead of an empty gap. |
-| `07_domino_marble` | Anomaly | Miss (mechanics) | Placed dominos flat in a line around the red marble rather than arrested mid-fall. |
-| `08_ice_envelope` | Mild Surreal | **Strong Pass** | Clean melting ice cube with damp watermark on an open blank white envelope; crisp deadpan tone. |
-| `09_bw_pool_ladder` | B&W Easter Egg | **Strong Pass** | Bright sunlit geometric ripples and stainless steel ladder with authentic silver-gelatin grain. |
-| `10_bw_tennis_ball` | B&W Easter Egg | **Strong Pass** | Sharp court line and net shadow; darkroom monochrome pass cleanly removes faint residual tint on the ball. |
+| `01_surface_tension` | Tipping Point | Miss on meniscus bulge; strong flash film tone | Miss on meniscus bulge; flatter gray lighting |
+| `02_switch_middle` | Anomaly | Detached left switch (layout miss) | Clean 3-gang plate, wrong switch tilted |
+| `03_orange_plug` | Mild Surreal | **Strong Pass** (rich 1990s flash shadows) | **Pass** (brighter commercial look) |
+| `04_soda_tab` | Tipping Point | **Strong Pass** (crisp dark falloff & condensation) | **Pass** (clean modern counter) |
+| `05_billiard_edge` | Tipping Point | **Strong Pass** (cue ball perched on leather pocket) | Partial (dropped blue chalk inside pocket) |
+| `06_cooler_gap` | Anomaly | Partial (shorter center bottle instead of gap) | **Strong Pass** (clean empty slot in bottle row) |
+| `07_domino_marble` | Anomaly | **Strong Pass** (fallen tiles arrested by red marble) | **Pass** (added domino dots & thin black edge) |
+| `08_ice_envelope` | Mild Surreal | **Strong Pass** (crisp vignette & melting ice) | **Pass** (clean tabletop) |
+| `09_bw_pool_ladder` | B&W Easter Egg | **Strong Pass** (deep silver blacks & bright ripples) | **Pass** (flatter contrast) |
+| `10_bw_tennis_ball` | B&W Easter Egg | **Strong Pass** (strong geometric shadow & framing) | Partial (distant flat framing) |
 
-## 4. Key Takeaways Feeding Into `exp-002` and Training
+## 3. Selection Decision
 
-1. **4.85 GB footprint validates single-GPU co-location**: `FLUX.2-klein-4B` leaves wide VRAM headroom next to a 4-bit `Qwen3-4B` Visual Director (~2.8 GB) on one 24 GB GPU.
-2. **Bias the Visual Director to 4B strengths**: Mild Surreal Wit and clear Macro State / Geometric B&W hit 5/5 even at 4 steps without LoRA. Avoid micro-fluid physics and multi-object ordinal mechanics in director training data.
-3. **Fix baked-in frame leakage**: Including instant-camera brand names or negative border phrasing triggered white borders across 10/10 outputs. Next probe (`exp-002`) removes all frame/border tokens and verifies full-bleed edge-to-edge generation plus `Z-Image-Turbo` comparison.
+`black-forest-labs/FLUX.2-klein-4B` is finalized as the primary online image base:
+
+1. **Speed fit**: `2.12 s` warm at full BF16 on L4 is **3.7x faster** than `Z-Image-Turbo` (`7.77 s`), leaving comfortable budget for the `Qwen3-4B` Visual Director (~0.4 s) inside the 4.5 to 5.8 s warm-to-develop window.
+2. **Full-BF16 single-GPU co-location**: `14.87 GB` (`FLUX.2-klein-4B` BF16) + `~2.8 GB` (`Qwen3-4B` Q4) = `~17.7 GB < 22.0 GB` on one 24 GB L4, eliminating any need to quantize the image generator online.
+3. **Zero border leakage verified**: Removing instant-camera brand names and negative border tokens dropped baked-in white borders from `10/10` (`exp-001`) to `0/10` (`exp-002`).
+4. **Director guardrails**: Visual Director SFT/DPO will lean into Mild Surreal Wit, Macro Tipping Points, and Bright Geometric B&W while excluding micro-fluid menisci (`01`) and exact multi-switch orientations (`02`).
+
+## 4. Historical Baseline (`exp-001`, Colab T4, 2026-12-05)
+
+Initial feasibility probe on Tesla T4 (14.6 GB VRAM, 4-bit NF4): `FLUX.2-klein-4B` completed 10/10 at **4.85 GB VRAM** (44.84 s on T4 software-emulated bf16) and surfaced the baked-in border prompt bug fixed in `exp-002`; `Z-Image-Turbo` hit CUDA OOM at 10.81 GB + 2.53 GB peak before moving to L4.
