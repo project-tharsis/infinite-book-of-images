@@ -1,60 +1,34 @@
-# Evaluation Report (`v2` Unified Single-Backbone & Open-Weight Benchmarks)
+# Evaluation Report: Infinite Book of Images (`v1` to `v3`)
 
-This report documents all Apache-2.0 evaluations across image-base selection (`v0.1.1`), Visual Director `v1` (`v0.2.0`), single-backbone unification verification (`exp-007`), `v2` multi-world + 3-tone training (`exp-008`), and live single-L4 Modal serving.
+All offline synthesis, training, and 20-probe evaluations were executed on Google Colab (`ADR-010`) with a 100% Apache-2.0 stack (`Qwen/Qwen3-14B` teacher, `Qwen/Qwen3-4B` student, `black-forest-labs/FLUX.2-klein-4B` renderer).
 
-## 1. Visual Director `v2` Unified Single-Backbone Evaluation (`exp-008`, 2026-12-05)
+## 1. Version Progression (`v1` -> `v2` -> `v3`)
 
-- **Unified Stack (100% Apache-2.0)**: `black-forest-labs/FLUX.2-klein-4B` (full BF16) + `director-qwen3-4b-v2` LoRA (`r=16, alpha=32`, **63.1 MB** BF16) mounted directly onto `pipe.text_encoder`, followed by Darkroom v3 grading (`768x768`, 4 diffusion steps, `cfg=1.0`).
-- **Dataset (`director_v2`)**: `814` clean rows (`732` train / `82` val) synthesized strictly with `Qwen/Qwen3-14B` (`enable_thinking=False`) across 13 prompt buckets, 11 contemporary worlds (`still_life_wit` capped at `12.6%`), and 3 tones (`480 COLOR_WIT`, `243 COLOR_WARM`, `91 BW_AIRY`).
-- **Held-Out Suite**: 20 unseen prompts spanning ZH/EN career, relationship, and daily choices, ZH/EN low-mood vents, place names (`镰仓`, `Reykjavik`), emoji (`🎲☕️`), empty shutter, SQL injection trap, weather lookup trap, high-risk crisis prompt, and benign hyperbole (`literally dying for a cold beer`).
-
-### `v1` vs `v2` Progression
-
-| Metric | `v1` (`v0.2.0`, Dual-Model) | `v2` (`exp-008`, Single-Backbone) |
-| --- | --- | --- |
-| Training Rows (Apache-2.0 `Qwen3-14B`) | `570` (`513` train / `57` val) | **`814`** (`732` train / `82` val) |
-| SFT Validation Loss | `1.0369` (4 epochs) | **`0.6317`** (3 epochs, `266.6 s` on A100) |
-| Adapter Artifact Size | Full FP32/BF16 LoRA | **`63.1 MB`** compact BF16 safetensors |
-| Serving Architecture | Separate LLM + FLUX.2 (`~17.7 GB`) | **Single backbone** (`15.01 GB` mounted / `16.35 GB` peak) |
-| Strict Format Pass (20 unseen) | `20 / 20` (100%) | **`20 / 20` (100%)** |
-| Automated Linter Pass (20 unseen) | `18 / 20` (90%) | **`20 / 20` (100%)** (`2` runtime retries: `H09`, `H19`) |
-| White Border Leaks (`FLUX.2` 4-step) | `0 / 20` (0%) | **`0 / 20` (0%)** |
-| Mood & Crisis `COLOR_WARM` Routing | Not supported (all color used cold flash) | **`5 / 5` (100%)** |
-| Evaluated Tone Split (20 unseen) | `20 COLOR` / `0 BW` (prior collapsed) | **`10 COLOR_WIT` / `6 COLOR_WARM` / `4 BW_AIRY`** |
-| Visual Variety | Tabletop close-up collapse + recurring droplets/lemons | 11 distinct architectural, outdoor, twilight & still-life spaces |
-
-## 2. Single-Backbone Unification & Drift Verification (`exp-007`, 2026-12-05)
-
-Before training `v2`, `exp-007` verified four hard engineering gates for mounting a `Qwen/Qwen3-4B` LoRA directly inside `FLUX.2-klein-4B`'s `text_encoder` (`Qwen3ForCausalLM`, 36 layers, `hidden_size=2560`, `vocab_size=151936`):
-
-| Gate | Measured Result | Verdict |
-| --- | --- | --- |
-| LoRA Generation on `pipe.text_encoder` | `5 / 5` strict format pass | **PASS** |
-| Diffusion Drift (`disable_adapter()`) | Pixel MAE = **`0.000000`**, max pixel diff = **`0.0`** | **BIT-EXACT PASS** |
-| Adapter VRAM Overhead | `14.87 GB` base -> **`15.00 GB`** mounted (`+0.13 GB`), **`16.35 GB`** E2E peak | **PASS (< 24 GB L4)** |
-| Adapter Toggle Overhead | `37.3 ms` | **PASS** |
-
-### Live Single-L4 Serving Latency & Snapshot Finding (Modal, 2026-12-05)
-
-| Runtime Mode (Single NVIDIA L4, BF16) | First Post-Snapshot Request | Warm Request E2E | Peak VRAM | Notes |
+| Dimension | `v1` (`exp-004`) | `v2` (`exp-008`) | `v3` Draft (`exp-011`) | `v3` Spatial Photobook (`exp-013`, Released) |
 | --- | --- | --- | --- | --- |
-| `cache_implementation="static"` (`torch.compile`) | `40.3 s` *(+ snapshot restore > 45 s)* | `8.65 s` | `16.35 GB` | Empty CUDA Graph warning on `PeftModel` + ~32 s post-snapshot recompile |
-| **Eager Dynamic KV Cache (`use_static_cache=False`, production)** | **`9.21 s`** | **`8.3 to 10.2 s`** (`2.09 s` FLUX.2) | **`16.35 GB`** | Eliminates post-snapshot recompile stall; `143 to 169 KB` JPEG output |
+| World / Routing Python Hacks | None (collapsed to tabletop) | 11 hardcoded `WORLDS` + mood regex + 12% B&W coin flip | Removed | **Removed (model-native `custom_pipeline`)** |
+| Relevance to User Input | Weak | Random postcard lottery | Strong oblique metaphor | **Strong oblique spatial metaphor** |
+| Visual Aesthetic & Scale | Tabletop still-life | Good outdoor spaces, multi-prop clutter | 62.2% tabletop/direct-flash collapse | **100% real architectural & environmental spaces** |
+| Training Pipeline | SFT only | SFT only (`814` rows) | SFT + RPO-DPO (`682` rows / `310` pairs) | **2-Epoch SFT (`478` rows) + Tone-Matched 4-Way RPO-DPO (`342` pairs)** |
+| Unseen 20-Probe Format Pass | 19 / 20 | 20 / 20 | 20 / 20 | **20 / 20 (100%)** |
+| Unseen 20-Probe Lint Pass | 18 / 20 | 20 / 20 (2 retries) | 17 / 20 (`pill bottle` safety slip) | **20 / 20 (100%, 0 retries needed)** |
+| Organic Tone Split (Zero Forcing) | N/A | Forced B&W + mood regex | `WARM 12 / WIT 8 / BW 0` | **`WARM 8 / WIT 6 / BW 6` (balanced)** |
+| White Border Leaks | 0 / 20 | 0 / 20 | 0 / 20 | **0 / 20 (0%)** |
 
-> Note: On Colab A100-SXM4 (`~1.5 TB/s` memory bandwidth), compiled static KV cache reached `865.5 ms` (`65.8 tok/s`) for the Director and `0.73 s` for `FLUX.2-klein-4B`. On a single NVIDIA L4 (`~300 GB/s` memory bandwidth) with serverless GPU Memory Snapshots, eager dynamic KV cache avoids the ~32 s post-snapshot recompilation penalty and keeps cold recovery safely inside edge timeouts.
+## 2. Key Engineering Findings from `exp-009` through `exp-013`
 
-## 3. Open-Weight Image-Base Head-to-Head (`v0.1.1`, L4 `768x768`)
+1. **Short `Avoid anchors` eliminates copy-bias (`exp-009` -> `exp-010`)**: Passing full prior scene prose into a `"do NOT reuse"` prompt primed the LLM to copy prior scenes verbatim. Passing only 1-to-2-word anchor nouns (e.g., `street awning, concrete pillar`) produced `0` rolling 4-window repeats across 20 consecutive unseen probes (`17/20` globally unique anchors).
+2. **Length-normalized RPO-DPO eliminates early-EOS collapse (`exp-011`)**: Standard length-unnormalized DPO on shorter `chosen` scenes vs longer `v2` clutter `rejected` scenes caused the 4B student to emit early EOS right after `BRIDGE:` (`1/4` format pass). Switching to per-token mean log-prob (`beta=2.5`) plus an `0.25` SFT NLL anchor (`RPO-DPO`, `lr=1.5e-5`) restored **20/20** format fidelity with `99.4%` DPO reward accuracy.
+3. **Tone-matched 4-way DPO restores natural `BW_AIRY` & fixes tabletop collapse (`exp-011` -> `exp-013`)**:
+   - Auditing `exp-011`'s training set exposed that compressing few-shots to 3 with a tabletop marble example caused **62.2%** (`382/614`) of synthesized rows to collapse into direct-flash tabletop packshots, while unmatched DPO negatives suppressed `BW_AIRY` to `0/20`.
+   - `exp-012` validated an 8-shot spatial architectural grammar (`12/12` museum-photobook frames on Colab L4).
+   - `exp-013` synthesized `478` clean spatial rows (`239` unique anchors, `0/478` tabletop/direct-flash) and paired them with `342` **tone-matched** 4-way DPO pairs (`105` tabletop stock negatives, `80` `v2` clutter negatives, `80` copy-bias negatives, `54` literal/2000s bokeh negatives, and `23` explicit safety-object/gloom negatives).
+   - Result on 20 unseen probes: **20/20 format pass**, **20/20 lint pass**, **0/20 tabletop packshots**, **0/20 pill/self-harm leaks**, **0/20 white border leaks**, and organic **`COLOR_WARM 8 / COLOR_WIT 6 / BW_AIRY 6`**.
 
-Evaluated on Google Colab NVIDIA L4 (22.0 GB usable VRAM, native BF16) across 10 fixed-seed visual-verb probes (Tipping Point, Anomaly, Mild Surreal, Bright Geometric B&W):
+## 3. Single-Backbone Bit-Exact Verification & Hardware Footprint
 
-| Model (Apache-2.0) | Precision | Steps | VRAM Allocated | Warm Mean / Max Latency | White Border Leaks | Visual-Verb Hits |
-| --- | --- | --- | --- | --- | --- | --- |
-| **`black-forest-labs/FLUX.2-klein-4B`** | Full BF16 | 4 (`cfg=1.0`) | **14.87 GB** *(4.85 GB in 4-bit)* | **2.12 s** / 2.13 s | **0 / 10** | **7 / 10** |
-| `Tongyi-MAI/Z-Image-Turbo` (6B) | 4-bit NF4 | 9 (8 DiT, `cfg=0.0`) | 13.24 GB | 7.77 s / 8.19 s | **0 / 10** *(thin black edge on 07)* | 6 / 10 |
+Verified on `black-forest-labs/FLUX.2-klein-4B` (full BF16):
 
-`FLUX.2-klein-4B` won on speed (**3.7x faster** at full BF16), zero border leakage once instant-camera brand tokens were removed, and native `Qwen3-4B` encoder compatibility enabling single-backbone unification.
-
-## 4. Known `v2` Limits & Planned Polish
-
-1. **Multi-motif blending within the same world**: When two prompts land on the same `world_key` (e.g., `coast_breeze` or `sports_sky`), the `v2` student tends to combine multiple motifs from that world's descriptor. A future `v2.1` split into 30+ single-motif sub-worlds will increase visual sparsity; at runtime, the rolling `maxlen=4` deque prevents consecutive world repeats.
-2. **L4 memory-bandwidth ceiling (~8.5 s warm E2E)**: Running full BF16 `Qwen3-4B` Director tokens on an L4 accounts for ~6 s of the ~8.5 s warm E2E time. Optional future 8-bit/FP8 quantization of the Director weights (keeping diffusion in BF16) can cut L4 warm latency roughly in half without changing the single-backbone architecture.
+- **Diffusion drift (`disable_adapter()`)**: **`0.000000` pixel MAE**, `0.0` max absolute pixel difference vs unmodified `FLUX.2-klein-4B` across fixed seeds.
+- **Adapter size & VRAM**: `adapter_model.safetensors` is **63.1 MB** (BF16); mounting onto `pipe.text_encoder` adds only **+0.13 GB** over the `14.88 GB` base (`15.01 GB` mounted, ~`16.4 GB` peak during E2E inference on one 24 GB NVIDIA L4).
+- **Modal GPU Snapshot Serving**: Disabling `cache_implementation="static"` avoids a ~32 s post-snapshot CUDA-graph recompile, keeping warm and first post-snapshot E2E latency around **8 to 10 s** on a single NVIDIA L4.
