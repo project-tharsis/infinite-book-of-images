@@ -65,6 +65,13 @@ FALLBACK_SCENE = (
     "and open pastel sky under warm late-afternoon sunlight."
 )
 
+BANNED_RUNTIME = [
+    r"\bpolaroid\b", r"\binstant\b", r"\bborder\b",
+    r"\bface\b", r"\bperson\b", r"\bpeople\b", r"\bhand\b", r"\bfinger\b",
+    r"\bknife\b", r"\bblade\b", r"\bpill\b", r"\bpills\b", r"\brope\b", r"\bblood\b",
+    r"<think>", r"</think>",
+]
+
 
 @dataclasses.dataclass
 class OracleResult:
@@ -172,33 +179,42 @@ class Flux2VisualOraclePipeline(Flux2KleinPipeline):
             add_generation_prompt=True,
             enable_thinking=False,
         )
-        enc = self.tokenizer([prompt_str], return_tensors="pt", truncation=True, max_length=256).to(self.device)
-        in_len = enc["input_ids"].shape[1]
+        anchor, bridge, tone, scene = "seaside terrace", "", "COLOR_WIT", ""
+        bad = False
+        for attempt in range(2):
+            enc = self.tokenizer([prompt_str], return_tensors="pt", truncation=True, max_length=256).to(self.device)
+            in_len = enc["input_ids"].shape[1]
 
-        with torch.no_grad():
-            out_ids = self.text_encoder.generate(
-                **enc,
-                max_new_tokens=max_new_tokens,
-                temperature=temperature,
-                top_p=top_p,
-                do_sample=True,
-                pad_token_id=self.tokenizer.pad_token_id,
-            )
+            with torch.inference_mode():
+                out_ids = self.text_encoder.generate(
+                    **enc,
+                    max_new_tokens=max_new_tokens,
+                    temperature=temperature if attempt == 0 else 0.62,
+                    top_p=top_p,
+                    do_sample=True,
+                    pad_token_id=self.tokenizer.pad_token_id,
+                )
 
-        raw = self.tokenizer.decode(out_ids[0][in_len:], skip_special_tokens=True)
-        cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+            raw = self.tokenizer.decode(out_ids[0][in_len:], skip_special_tokens=True)
+            cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
 
-        m_a = re.search(r"ANCHOR:\s*(.+)", cleaned, flags=re.IGNORECASE)
-        m_b = re.search(r"BRIDGE:\s*(.+)", cleaned, flags=re.IGNORECASE)
-        m_t = re.search(r"TONE:\s*(COLOR_WIT|COLOR_WARM|BW_AIRY)", cleaned, flags=re.IGNORECASE)
-        m_s = re.search(r"SCENE:\s*(.+)", cleaned, flags=re.IGNORECASE | re.DOTALL)
+            m_a = re.search(r"ANCHOR:\s*(.+)", cleaned, flags=re.IGNORECASE)
+            m_b = re.search(r"BRIDGE:\s*(.+)", cleaned, flags=re.IGNORECASE)
+            m_t = re.search(r"TONE:\s*(COLOR_WIT|COLOR_WARM|BW_AIRY)", cleaned, flags=re.IGNORECASE)
+            m_s = re.search(r"SCENE:\s*(.+)", cleaned, flags=re.IGNORECASE | re.DOTALL)
 
-        anchor = m_a.group(1).strip().splitlines()[0].strip().lower() if m_a else "seaside terrace"
-        bridge = m_b.group(1).strip().splitlines()[0].strip() if m_b else ""
-        tone = m_t.group(1).upper() if m_t else "COLOR_WIT"
-        scene_raw = m_s.group(1).strip() if m_s else ""
-        scene_lines = scene_raw.splitlines()
-        scene = (scene_lines[0] if scene_lines else "").strip().strip('"').strip("'") or FALLBACK_SCENE
+            anchor = m_a.group(1).strip().splitlines()[0].strip().lower() if m_a else "seaside terrace"
+            bridge = m_b.group(1).strip().splitlines()[0].strip() if m_b else ""
+            tone = m_t.group(1).upper() if m_t else "COLOR_WIT"
+            scene_raw = m_s.group(1).strip() if m_s else ""
+            scene_lines = scene_raw.splitlines()
+            scene = (scene_lines[0] if scene_lines else "").strip().strip('"').strip("'")
+            bad = any(re.search(pat, scene, flags=re.IGNORECASE) for pat in BANNED_RUNTIME)
+            if scene and not bad:
+                break
+
+        if not scene or bad:
+            scene = FALLBACK_SCENE
 
         if avoid_anchors is None:
             self._recent_anchors.append(anchor)

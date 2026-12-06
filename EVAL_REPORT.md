@@ -12,7 +12,7 @@ All offline synthesis, training, and 20-probe evaluations were executed on Googl
 | Training Pipeline | SFT only | SFT only (`814` rows) | SFT + RPO-DPO (`682` rows / `310` pairs) | **2-Epoch SFT (`478` rows) + Tone-Matched 4-Way RPO-DPO (`342` pairs)** |
 | Unseen 20-Probe Format Pass | 19 / 20 | 20 / 20 | 20 / 20 | **20 / 20 (100%)** |
 | Unseen 20-Probe Lint Pass | 18 / 20 | 20 / 20 (2 retries) | 17 / 20 (`pill bottle` safety slip) | **20 / 20 (100%, 0 retries needed)** |
-| Organic Tone Split (Zero Forcing) | N/A | Forced B&W + mood regex | `WARM 12 / WIT 8 / BW 0` | **`WARM 8 / WIT 6 / BW 6` (balanced)** |
+| Organic Tone Split (Zero Forcing) | N/A | Forced B&W + mood regex | `WARM 12 / WIT 8 / BW 0` | **`WARM 8 / WIT 6 / BW_AIRY 6` (balanced)** |
 | White Border Leaks | 0 / 20 | 0 / 20 | 0 / 20 | **0 / 20 (0%)** |
 
 ## 2. Key Engineering Findings from `exp-009` through `exp-013`
@@ -29,6 +29,13 @@ All offline synthesis, training, and 20-probe evaluations were executed on Googl
 
 Verified on `black-forest-labs/FLUX.2-klein-4B` (full BF16):
 
-- **Diffusion drift (`disable_adapter()`)**: **`0.000000` pixel MAE**, `0.0` max absolute pixel difference vs unmodified `FLUX.2-klein-4B` across fixed seeds.
-- **Adapter size & VRAM**: `adapter_model.safetensors` is **63.1 MB** (BF16); mounting onto `pipe.text_encoder` adds only **+0.13 GB** over the `14.88 GB` base (`15.01 GB` mounted, ~`16.4 GB` peak during E2E inference on one 24 GB NVIDIA L4).
-- **Modal GPU Snapshot Serving**: Disabling `cache_implementation="static"` avoids a ~32 s post-snapshot CUDA-graph recompile, keeping warm and first post-snapshot E2E latency around **8 to 10 s** on a single NVIDIA L4.
+- **Diffusion drift (`disable_adapter()`)**: **`0.000000` pixel MAE**, `0.0` max absolute pixel difference vs unmodified `FLUX.2-klein-4B` across fixed seeds (verified both for unmerged `disable_adapter()` and after `v3.1` `merge_adapter()` + CPU base-weight restore cycles with `0` bitwise element drift across all 252 LoRA target layers).
+- **Adapter size & VRAM**: `adapter_model.safetensors` is **63.1 MB** (BF16); mounting onto `pipe.text_encoder` adds only **+0.13 GB** over the `14.88 GB` base (`15.00 GB` mounted, `16.35 GB` peak VRAM and `12.26 GB` container RSS during E2E inference on one 24 GB NVIDIA L4).
+- **Modal L4 Serving Latency (`v3.0` vs `v3.1`)**:
+  - **`v3.0` baseline (unmerged PEFT LoRA wrappers)**: Turn 1 Director averaged **8.86 s** (`8.06 to 9.69 s` on L4, `11.5 to 12.7 s` total E2E), with FLUX.2 4-step diffusion taking ~`2.32 s`.
+  - **`v3.1` optimized pipeline (merged Turn 1 + bypassed LoRA forward wrappers + CPU-backed exact restore)**:
+    - Single-forward base-weight implicit crisis gate (`_check_implicit_safety`): **64.7 ms** mean on L4 (`32/32` accuracy across 20 unseen probes, 5 implicit crisis farewells, 6 hyperbolic idioms, and prompt-injection tests).
+    - Turn 1 Director (`merge_adapter()` + bypassed `lora.Linear` wrappers): **3.00 to 4.66 s** (`~0.29 s` adapter merge).
+    - Bit-exact base-weight restore (`6.77 GB` CPU backup via double-buffered `95 MB` pinned staging): **0.57 to 0.70 s**.
+    - Turn 2 FLUX.2 4-step diffusion (`disable_adapter()`) + Darkroom v3: **2.32 to 2.42 s**.
+    - **Warm E2E latency on single NVIDIA L4**: **6.4 to 8.3 s** (`6384 to 8314 ms` verified across deployed `smoke_test` and `/photo`), avoiding `StaticCache` (`transformers 5.26.0`), which triggered an `87.9 s` `torch._dynamo` / CUDA-graph recompile stall on L4.
