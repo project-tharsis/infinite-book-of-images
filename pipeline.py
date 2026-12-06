@@ -214,6 +214,9 @@ class Flux2VisualOraclePipeline(Flux2KleinPipeline):
                 break
 
         if not scene or bad:
+            anchor = "seaside terrace"
+            bridge = ""
+            tone = "COLOR_WARM"
             scene = FALLBACK_SCENE
 
         if avoid_anchors is None:
