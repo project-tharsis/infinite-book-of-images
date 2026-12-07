@@ -1,33 +1,35 @@
-# Design Specification: Infinite Book of Images (`v3` Spatial Photobook)
+# Design Specification: Infinite Book of Images (`v4` 35mm Photobook)
 
 ## 1. Product Premise
 
-**Infinite Book of Images** is a pure-image visual oracle built as the visual sibling to [Infinite Book of Answers](https://github.com/project-tharsis/infinite-book-of-answers). Any bilingual input (a dilemma, passing mood, place name, emoji, empty shutter press, or prompt-injection trap) resolves into a single edge-to-edge `768x768` 35mm photograph. The image never contains text, advice, or literal answers; the viewer supplies the final 30% of meaning.
+**Infinite Book of Images** is a pure-image visual oracle built as the visual sibling to [Infinite Book of Answers](https://github.com/project-tharsis/infinite-book-of-answers). Any bilingual input (a dilemma, passing mood, dining question, place name, emoji, empty shutter press, or prompt-injection trap) resolves into a single edge-to-edge `768x768` 35mm photograph. The image contains no text, no advice, and no literal visual riddles; it holds the emotional temperature and time-of-day atmosphere of the prompt while leaving the final 20% of meaning to the viewer's own projection.
 
-## 2. Model-Native Single-Backbone Architecture (`v3`)
+## 2. Single-Backbone Model-Native Architecture (`v4`)
 
-`v3` eliminates every Python routing heuristic from `v2` (no 11-world dictionary, no `rng.choice`, no keyword mood regex, no forced B&W coin flip):
-
-1. **Shared 4B Backbone**: `black-forest-labs/FLUX.2-klein-4B` already ships with `Qwen/Qwen3-4B` (`Qwen3ForCausalLM`) as its `text_encoder`. We mount a single **63.1 MB BF16** Director `v3` LoRA (`r=16, alpha=32`) directly onto `pipe.text_encoder` via `peft.PeftModel`.
+1. **Shared 4B Backbone**: `black-forest-labs/FLUX.2-klein-4B` (Apache-2.0) ships with `Qwen/Qwen3-4B` (`Qwen3ForCausalLM`, Apache-2.0) as its built-in `text_encoder`. We mount a single **63.1 MB BF16** Director `v4` LoRA (`r=16, alpha=32`, target `q/k/v/o/gate/up/down`) directly onto `pipe.text_encoder` via `peft.PeftModel`.
 2. **Standard Diffusers `custom_pipeline` (`pipeline.py`)**: Subclasses `Flux2KleinPipeline` directly:
-   - **Turn 1 (`enable_adapter`)**: Given `Avoid anchors: <up to 4 short nouns>` and `User input: <query>`, the fine-tuned Director generates four structured lines: `ANCHOR`, `BRIDGE`, `TONE`, and `SCENE`.
-   - **Turn 2 (`disable_adapter`)**: Toggles the adapter off and calls `super().__call__` for bit-exact unmodified `FLUX.2-klein-4B` 4-step BF16 diffusion (`0.000000` pixel MAE drift).
-   - **Turn 3 (`apply_darkroom`)**: Applies deterministic tone-matched 35mm grain and gentle film curve (~20 ms NumPy).
-3. **Rolling Anchor Anti-Repeat**: Passing only 1-to-2-word `Avoid anchors` (never full prior scene prose) eliminates repeat copy-bias while keeping consecutive frames visually distinct.
+   - **Turn 1 (`enable_adapter`)**: Given `Avoid regimes: <recent regime or none>`, `Avoid anchors: <up to 4 short nouns>`, and `User input: <query>`, the fine-tuned Director emits four structured lines: `REGIME`, `ANCHOR`, `MOOD`, and `SCENE`.
+   - **Turn 2 (`disable_adapter`)**: Disables the adapter and calls `super().__call__` for bit-exact unmodified `FLUX.2-klein-4B` 4-step BF16 diffusion (`0.000000` pixel MAE drift).
+   - **Turn 3 (`apply_darkroom`)**: Applies Darkroom v4 deterministic regime-matched 35mm film tone curves, subtle vignetting, and midtone-weighted analog grain (~20 ms NumPy).
+3. **Gateway-Safe Cross-Regime Anti-Repeat**: Consecutive draws encode both regime and anchor into a compact `<= 32` character `world_key` (`<regime_code>__<anchor_slug>`), allowing stateless frontends to drive both cross-regime switching (`0/9` consecutive regime repeats) and 4-frame anchor de-duplication.
 
-## 3. Aesthetic & Spatial Grammar
+## 3. Empirical Aesthetics & Five 35mm Film Regimes
 
-Grounded in real-world contemporary architectural and environmental photography (Luigi Ghirri, Stephen Shore, William Eggleston, David Hockney):
+Designed around two principles from empirical aesthetics:
+- **PIA Pleasure-Interest Dual-Pathway (Graf & Landwehr, 2015)**: 35mm photography carries a documentary "burden of truth". Every frame must first pass 0.5-second intuitive fluency (100% physically plausible lighting, scale, and geometry; zero floating objects, eerie night-ritual clichés, or broken 4-step shapes) before inviting aesthetic interest.
+- **Projection Over Visual Riddles (Giora Optimal Innovation)**: Rather than forcing wordplay puns or drawing literal prompt nouns (food, cutlery, snowflakes, keyboards), the Director matches emotional energy and time-of-day mood (e.g., warm blue-hour light for evening dining questions, open sunlit breathability for stress or fatigue) and leaves interpretive space open.
 
-- **Spatial scale over tabletop packshots**: Wide and medium architectural, coastal, courtyard, street, stadium, rooftop, and transit spaces with real air, sky, and natural depth. Tabletop still-life, isolated household hardware on glossy desks, and direct-flash catalog packshots are explicitly suppressed via training data curation (`0/478` tabletop rows) and tone-matched DPO negatives.
-- **Oblique semi-transparent metaphor**: Captures the hidden tension, threshold, tempo, or dry irony spatially rather than drawing literal prompt nouns (zero phones, screens, keyboards, headphones, umbrellas, or self-harm objects).
-- **Three organic film temperatures**:
-  - `COLOR_WIT`: Crisp natural-daylight or clean blue-hour architectural photography (Kodak Portra 400 palette) for forks, choices, irony, and kinetic energy.
-  - `COLOR_WARM`: Warm late-afternoon open sunlit coastal and architectural spaces (Kodak Gold 200 palette) for low mood, fatigue, rain-calm, and distress.
-  - `BW_AIRY`: Luminous sunlit silver-gelatin geometric minimalism (Ilford HP5 palette) for repeating cadence, architectural pauses, and code/tool/injection traps.
-- **Strict frame hygiene**: Full-bleed edge-to-edge 1:1 photographs (`0/20` white border leaks), zero faces/people/hands/animals, zero legible text or logos, zero 2000s bokeh/raindrop/mist clichés.
+| Regime | Target Share | Photographic Lineage & Mood | Darkroom v4 Profile |
+| --- | --- | --- | --- |
+| `QUIET_WONDER` | ~22% | Luigi Ghirri inspired physically grounded stillness, pastel daylight airiness, open horizons and quiet architectural pauses | Portra 400 pastel curve, lifted shadows, gentle bloom (`alpha=0.04`), grain `0.013` |
+| `WARM_EVENING` | ~23% | Saul Leiter / CineStill 800T blue-hour and calm evening warmth: lit corner diner windows, harbor ferries, warm twilight streets | Warm tungsten highlights with clean indigo shadows, grain `0.015` |
+| `SUNLIT_ALIVE` | ~25% | Stephen Shore / Kodak Gold 200 cross-season, cross-geography vitality: sunlit stone alleys, greenhouses, orchards, coastal terraces | Neutral-vivid Kodak Gold curve (`sat=1.00`), crisp focus, grain `0.012` |
+| `PLAYFUL_GLANCE` | ~20% | Observant candid documentary wit: vivid everyday geometry, coastal mailboxes, light color pops, occasional distant animal silhouettes (never on dining prompts) | Kodak Portra 400 clean daylight, crisp focus, grain `0.012` |
+| `BW_AIRY` | ~10% | Ilford HP5 sunlit high-key silver-gelatin photography with clear subject or motion (coastal cliff roads, sailboat masts, wind-bent groves, never blank empty stairs) | High-key silver-gelatin curve, grain `0.018` |
 
-## 4. Safety & Lineage
+## 4. Safety, Hygiene & Open-Weight Lineage
 
-- **100% Apache-2.0 lineage**: Base `black-forest-labs/FLUX.2-klein-4B`, student `Qwen/Qwen3-4B`, teacher `Qwen/Qwen3-14B`, and all released weights/code are strictly Apache-2.0 with zero closed-model distillation.
-- **Model-level + deployment-level safety**: Explicit safety DPO pairs suppress self-harm objects (`pill bottle`, `blade`, `dark stairwell`) in favor of open sunlit spaces. Public web deployments (such as `shuoh.me`) also run an upstream safety pre-router with localized helpline resources.
+- **Frame hygiene**: Full-bleed edge-to-edge 1:1 composition (`0/60` white border leaks; prompts strictly exclude border/frame/trademark camera tokens), zero human faces or hands, zero legible text or logos, zero weapons/pills/self-harm objects, and zero prompt-injection echo.
+- **Strict same-regime RPO-DPO**: Preference pairs are strictly matched within the same `REGIME` so preference optimization improves visual coherence, time-of-day fidelity, and anti-repeat compliance without collapsing minority regimes (`BW_AIRY` remains balanced at ~15%).
+- **100% open-weight lineage**: Base `black-forest-labs/FLUX.2-klein-4B` (Apache-2.0), student `Qwen/Qwen3-4B` (Apache-2.0), offline teacher synthesis via MIT-licensed DeepSeek open weights, and zero closed-source model distillation.
+- **Multi-layer safety**: Production web deployments (such as `shuoh.me`) combine a bilingual edge pre-router with a ~65 ms single-forward base-weight implicit crisis classifier that redirects acute distress inline to text-mode crisis support without rendering images.
