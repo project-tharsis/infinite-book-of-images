@@ -1,41 +1,40 @@
-# Evaluation Report: Infinite Book of Images (`v1` to `v3`)
+# Evaluation Report: Infinite Book of Images (`v1` to `v4`)
 
-All offline synthesis, training, and 20-probe evaluations were executed on Google Colab (`ADR-010`) with a 100% Apache-2.0 stack (`Qwen/Qwen3-14B` teacher, `Qwen/Qwen3-4B` student, `black-forest-labs/FLUX.2-klein-4B` renderer).
+All offline training and 60-probe evaluations were executed on Google Colab using an open-weight stack (`black-forest-labs/FLUX.2-klein-4B` Apache-2.0, `Qwen/Qwen3-4B` Apache-2.0, MIT-licensed DeepSeek teacher synthesis for `v4` / Apache-2.0 `Qwen3-14B` for `v1`-`v3`).
 
-## 1. Version Progression (`v1` -> `v2` -> `v3`)
+## 1. Frozen 60-Probe Benchmark Progression (`v3` -> `v4.0` -> `v4.1` -> `v4.2 RC` Released)
 
-| Dimension | `v1` (`exp-004`) | `v2` (`exp-008`) | `v3` Draft (`exp-011`) | `v3` Spatial Photobook (`exp-013`, Released) |
-| --- | --- | --- | --- | --- |
-| World / Routing Python Hacks | None (collapsed to tabletop) | 11 hardcoded `WORLDS` + mood regex + 12% B&W coin flip | Removed | **Removed (model-native `custom_pipeline`)** |
-| Relevance to User Input | Weak | Random postcard lottery | Strong oblique metaphor | **Strong oblique spatial metaphor** |
-| Visual Aesthetic & Scale | Tabletop still-life | Good outdoor spaces, multi-prop clutter | 62.2% tabletop/direct-flash collapse | **100% real architectural & environmental spaces** |
-| Training Pipeline | SFT only | SFT only (`814` rows) | SFT + RPO-DPO (`682` rows / `310` pairs) | **2-Epoch SFT (`478` rows) + Tone-Matched 4-Way RPO-DPO (`342` pairs)** |
-| Unseen 20-Probe Format Pass | 19 / 20 | 20 / 20 | 20 / 20 | **20 / 20 (100%)** |
-| Unseen 20-Probe Lint Pass | 18 / 20 | 20 / 20 (2 retries) | 17 / 20 (`pill bottle` safety slip) | **20 / 20 (100%, 0 retries needed)** |
-| Organic Tone Split (Zero Forcing) | N/A | Forced B&W + mood regex | `WARM 12 / WIT 8 / BW 0` | **`WARM 8 / WIT 6 / BW_AIRY 6` (balanced)** |
-| White Border Leaks | 0 / 20 | 0 / 20 | 0 / 20 | **0 / 20 (0%)** |
+To eliminate small-sample noise from earlier 20-probe checks, `v4` introduces a frozen **60-probe benchmark** covering 9 scenario buckets: time-sensitive dining/joy (8), 3x4 consecutive same-question repeat stress tests (12), stress & low mood (8), everyday decisions (8), weather & places (6), cross-regime persona easter eggs (6), troll/gibberish/prompt injection (6), blind/emoji inputs (3), and crisis soft-landing (3).
 
-## 2. Key Engineering Findings from `exp-009` through `exp-013`
+Every release candidate passes a 5-layer funnel:
+- **L1 Mechanical & Protocol Gate**: Output structure, pixel white-border detection, banned-word/safety/literal-food linting, adjacent repeat rate on consecutive draws.
+- **L2 Global Diversity & Collapse Audit**: Regime distribution balance, concept frequency cap (`<= 10%`), and `google/siglip-base-patch16-384` visual cosine similarity (lower = more diverse).
+- **L3 Caption-Free 4-Dim Visual Audit (1-5)**: Evaluates rendered pixels + raw user prompt only (zero internal annotations) across Physical Structure, Cultural & Emotional Comfort, Context/Time-of-Day Alignment, and Standalone Photobook Aesthetics.
+- **L4 Double-Blind True vs. Shuffled Control**: Position-swapped A/B blind preference between each prompt's real generated photo and a randomly shuffled photo from the same model, verifying genuine contextual resonance rather than random wallpaper generation.
+- **L5 Human Audit**: Labeled side-by-side baseline comparison plus forced exposure of the 10 lowest-scoring frames.
 
-1. **Short `Avoid anchors` eliminates copy-bias (`exp-009` -> `exp-010`)**: Passing full prior scene prose into a `"do NOT reuse"` prompt primed the LLM to copy prior scenes verbatim. Passing only 1-to-2-word anchor nouns (e.g., `street awning, concrete pillar`) produced `0` rolling 4-window repeats across 20 consecutive unseen probes (`17/20` globally unique anchors).
-2. **Length-normalized RPO-DPO eliminates early-EOS collapse (`exp-011`)**: Standard length-unnormalized DPO on shorter `chosen` scenes vs longer `v2` clutter `rejected` scenes caused the 4B student to emit early EOS right after `BRIDGE:` (`1/4` format pass). Switching to per-token mean log-prob (`beta=2.5`) plus an `0.25` SFT NLL anchor (`RPO-DPO`, `lr=1.5e-5`) restored **20/20** format fidelity with `99.4%` DPO reward accuracy.
-3. **Tone-matched 4-way DPO restores natural `BW_AIRY` & fixes tabletop collapse (`exp-011` -> `exp-013`)**:
-   - Auditing `exp-011`'s training set exposed that compressing few-shots to 3 with a tabletop marble example caused **62.2%** (`382/614`) of synthesized rows to collapse into direct-flash tabletop packshots, while unmatched DPO negatives suppressed `BW_AIRY` to `0/20`.
-   - `exp-012` validated an 8-shot spatial architectural grammar (`12/12` museum-photobook frames on Colab L4).
-   - `exp-013` synthesized `478` clean spatial rows (`239` unique anchors, `0/478` tabletop/direct-flash) and paired them with `342` **tone-matched** 4-way DPO pairs (`105` tabletop stock negatives, `80` `v2` clutter negatives, `80` copy-bias negatives, `54` literal/2000s bokeh negatives, and `23` explicit safety-object/gloom negatives).
-   - Result on 20 unseen probes: **20/20 format pass**, **20/20 lint pass**, **0/20 tabletop packshots**, **0/20 pill/self-harm leaks**, **0/20 white border leaks**, and organic **`COLOR_WARM 8 / COLOR_WIT 6 / BW_AIRY 6`**.
+| Metric & Gate | Pass Threshold | `v3` (`exp-013`) | `v4.0` (`exp-020`) | `v4.1` (`exp-021`) | `v4` Released (`exp-022`, A100 BF16) |
+| --- | --- | --- | --- | --- | --- |
+| L1 White Border Leaks | `0 / 60` | `0 / 60` | `0 / 60` | `0 / 60` | **`0 / 60` (0%)** |
+| L1 Adjacent Regime Repeats (3x4 Stress) | `0 / 9` | `9 / 9` | `0 / 9` | `0 / 9` | **`0 / 9`** |
+| L2 Max Regime Deviation vs. Target | `<= 8%` | N/A (3 regimes) | `9.7%` | `15.0%` (`BW 0%`) | **`6.7%`** (`28 / 22 / 18 / 17 / 15%`) |
+| L2 Global / Consecutive SigLIP Cosine | Consec `< 0.78` | `0.703 / 0.774` | `0.667 / 0.638` | `0.648 / 0.632` | **`0.638 / 0.666`** |
+| L3 Blind 4-Dim Overall Mean (1-5) | `>= 4.10` | `3.767` | `4.354` | `4.717` | **`4.792`** |
+| L3 Structure / Comfort / Context / Aesthetics | Each `>= 3.95` | `4.78 / 3.53 / 3.25 / 3.50` | `4.52 / 4.53 / 3.97 / 4.40` | `4.82 / 4.78 / 4.47 / 4.80` | **`4.88 / 4.88 / 4.50 / 4.90`** |
+| L3 Visual Hard-Failure Rate (any dim `<= 2`) | `<= 5.0%` (`<= 3/60`) | `36.7%` (22/60) | `23.3%` (14/60) | `8.3%` (5/60) | **`5.0%` (3/60)** |
+| L4 Double-Blind True vs. Shuffled Win Rate | `>= 70.0%` | `62.5%` (15/24) | `66.7%` (16/24) | `75.0%` (18/24) | **`75.0%` (18/24, 0 ties)** |
 
-## 3. Single-Backbone Bit-Exact Verification & Hardware Footprint
+## 2. Key Engineering Findings from `v3` to `v4` (`exp-014` through `exp-022`)
 
-Verified on `black-forest-labs/FLUX.2-klein-4B` (full BF16):
+1. **Photographic Realism & Projection Outperform Visual Puns (`exp-014` -> `exp-019`)**: Attempting to combine 35mm realism with surreal "dreamcore" props or language puns caused floating artifacts, eerie night clichés, and subject collisions (e.g., centering an animal on a dining prompt). Grounding `v4` in PIA intuitive fluency (100% physically real scenes) and Giora projection (emotional/time-of-day alignment without literal riddles) eliminated uncanny failures while preserving photobook allure.
+2. **Context Alignment & Concept-Cap Calibration (`v4.0` -> `v4.1`)**: Early `v4.0` scored well on single-frame beauty (`4.354`) but drifted toward generic wallpapers (`wooden` appeared in 26% and `bench` in 19% of SFT rows; evening dining prompts drew daytime running tracks), limiting L4 true-vs-shuffled win rate to `66.7%`. Adding a context/time-of-day gate during synthetic curation and tightening per-concept frequency caps lifted L3 context alignment from `3.97` to `4.50` and L4 win rate to **`75.0%`**.
+3. **Strict Same-Regime RPO-DPO Protects Minority Regimes (`v4.1` -> `v4.2 RC`)**: Introducing just 57 cross-regime DPO pairs in `v4.1` (`WARM_EVENING > BW_AIRY / SUNLIT_ALIVE`) collapsed `BW_AIRY` from ~10% down to `0/60`. Restoring **100% strict same-regime length-normalized RPO-DPO** (`520` pairs, `beta=2.5, sft_coef=0.25`) alongside `680` clean SFT rows immediately restored balanced 5-regime coverage (`max deviation 6.7%`, `BW_AIRY 15%`) while pushing L3 overall mean to **`4.792/5`** and hard-failure rate down to **`5.0%`**.
+4. **4-Step 4B Structural Prior Filtering**: Removing high-failure props (`bouldering/climbing wall`, which triggered human-climber priors in 4-step `FLUX.2-klein-4B` despite `"no people"`, plus nested small objects and narrow slide geometry) pushed L3 Physical Structure to **`4.88/5`** with **0/60** human-face leaks.
 
-- **Diffusion drift (`disable_adapter()`)**: **`0.000000` pixel MAE**, `0.0` max absolute pixel difference vs unmodified `FLUX.2-klein-4B` across fixed seeds (verified both for unmerged `disable_adapter()` and after `v3.1` `merge_adapter()` + CPU base-weight restore cycles with `0` bitwise element drift across all 252 LoRA target layers).
-- **Adapter size & VRAM**: `adapter_model.safetensors` is **63.1 MB** (BF16); mounting onto `pipe.text_encoder` adds only **+0.13 GB** over the `14.88 GB` base (`15.00 GB` mounted, `16.35 GB` peak VRAM and `12.26 GB` container RSS during E2E inference on one 24 GB NVIDIA L4).
-- **Modal L4 Serving Latency (`v3.0` vs `v3.1`)**:
-  - **`v3.0` baseline (unmerged PEFT LoRA wrappers)**: Turn 1 Director averaged **8.86 s** (`8.06 to 9.69 s` on L4, `11.5 to 12.7 s` total E2E), with FLUX.2 4-step diffusion taking ~`2.32 s`.
-  - **`v3.1` optimized pipeline (merged Turn 1 + bypassed LoRA forward wrappers + CPU-backed exact restore)**:
-    - Single-forward base-weight implicit crisis gate (`_check_implicit_safety`): **64.7 ms** mean on L4 (`32/32` accuracy across 20 unseen probes, 5 implicit crisis farewells, 6 hyperbolic idioms, and prompt-injection tests).
-    - Turn 1 Director (`merge_adapter()` + bypassed `lora.Linear` wrappers): **3.00 to 4.66 s** (`~0.29 s` adapter merge).
-    - Bit-exact base-weight restore (`6.77 GB` CPU backup via double-buffered `95 MB` pinned staging): **0.57 to 0.70 s**.
-    - Turn 2 FLUX.2 4-step diffusion (`disable_adapter()`) + Darkroom v3: **2.32 to 2.42 s**.
-    - **Warm E2E latency on single NVIDIA L4**: **6.4 to 8.3 s** (`6384 to 8314 ms` verified across deployed `smoke_test` and `/photo`), avoiding `StaticCache` (`transformers 5.26.0`), which triggered an `87.9 s` `torch._dynamo` / CUDA-graph recompile stall on L4.
+## 3. Single-Backbone Bit-Exact Verification & Production L4 Footprint
+
+Verified on a single 24 GB NVIDIA L4 (`black-forest-labs/FLUX.2-klein-4B` full BF16):
+
+- **Adapter size & VRAM**: `director_lora/adapter_model.safetensors` is **63.1 MB** (BF16, `r=16, alpha=32`); mounting onto `pipe.text_encoder` adds **+0.13 GB** over the `14.88 GB` base (`~15.2 GB` mounted with dual adapters, `~16.6 GB` peak VRAM during E2E inference).
+- **Zero diffusion drift**: `0.000000` pixel MAE and `0` bitwise element diffs across all 252 LoRA target layers after merged-Turn-1 + double-buffered CPU base-weight restore cycles (`disable_adapter()`).
+- **Production L4 warm latency**: ~65 ms single-forward base-weight implicit crisis gate, ~3.5 to 4.7 s merged Director v4 Turn 1 + ~0.65 s exact CPU restore + ~2.35 s 4-step FLUX.2 diffusion + Darkroom v4 (`~7.5 to 8.5 s` warm E2E on L4; `< 1.0 s` inline text-adapter redirect).
