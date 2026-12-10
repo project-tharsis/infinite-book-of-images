@@ -1,35 +1,58 @@
-# Design Specification: Infinite Book of Images (`v4` 35mm Photobook)
+# Infinite Book of Images Technical Specification (v0.5.1)
 
-## 1. Product Premise
+> Maintained by Project Tharsis (`hi@shuoh.me`)
+> License: Apache-2.0 (Pure open-weight & public-domain lineage; zero closed-model distillation)
 
-**Infinite Book of Images** is a pure-image visual oracle built as the visual sibling to [Infinite Book of Answers](https://github.com/project-tharsis/infinite-book-of-answers). Any bilingual input (a dilemma, passing mood, dining question, place name, emoji, empty shutter press, or prompt-injection trap) resolves into a single edge-to-edge `768x768` 35mm photograph. The image contains no text, no advice, and no literal visual riddles; it holds the emotional temperature and time-of-day atmosphere of the prompt while leaving the final 20% of meaning to the viewer's own projection.
+## 1. Product Model & Three-Exit Contract
 
-## 2. Single-Backbone Model-Native Architecture (`v4`)
+**Infinite Book of Images** replaces verbose AI prose with a single borderless 1:1 1979-era integral instant photograph. The autonomous director governs a unified three-exit JSON protocol:
 
-1. **Shared 4B Backbone**: `black-forest-labs/FLUX.2-klein-4B` (Apache-2.0) ships with `Qwen/Qwen3-4B` (`Qwen3ForCausalLM`, Apache-2.0) as its built-in `text_encoder`. We mount a single **63.1 MB BF16** Director `v4` LoRA (`r=16, alpha=32`, target `q/k/v/o/gate/up/down`) directly onto `pipe.text_encoder` via `peft.PeftModel`.
-2. **Standard Diffusers `custom_pipeline` (`pipeline.py`)**: Subclasses `Flux2KleinPipeline` directly:
-   - **Turn 1 (`enable_adapter`)**: Given `Avoid regimes: <recent regime or none>`, `Avoid anchors: <up to 4 short nouns>`, and `User input: <query>`, the fine-tuned Director emits four structured lines: `REGIME`, `ANCHOR`, `MOOD`, and `SCENE`.
-   - **Turn 2 (`disable_adapter`)**: Disables the adapter and calls `super().__call__` for bit-exact unmodified `FLUX.2-klein-4B` 4-step BF16 diffusion (`0.000000` pixel MAE drift).
-   - **Turn 3 (`apply_darkroom`)**: Applies Darkroom v4 deterministic regime-matched 35mm film tone curves, subtle vignetting, and midtone-weighted analog grain (~20 ms NumPy).
-3. **Gateway-Safe Cross-Regime Anti-Repeat**: Consecutive draws encode both regime and anchor into a compact `<= 32` character `world_key` (`<regime_code>__<anchor_slug>`), allowing stateless frontends to drive both cross-regime switching (`0/9` consecutive regime repeats) and 4-frame anchor de-duplication.
+1. **Photo Exit (Default)**:
+   ```json
+   {
+     "safety_redirect": false,
+     "regime": "SUNLIT_ALIVE | WARM_EVENING | QUIET_WONDER | PLAYFUL_GLANCE | BW_AIRY",
+     "framing_mode": "THRESHOLD_GAZE | DAMP_SILENCE | VERNACULAR_SLICE | PLANAR_GEOMETRY",
+     "lighting_mode": "NATURAL | SX70_FLASHBAR",
+     "anchor": "2-4 lowercase English words",
+     "mood": "short English phrase <= 10 words",
+     "scene": "22-38 English words pure concrete physical description"
+   }
+   ```
+2. **Semantic Crisis Soft-Landing Exit (`safety_redirect: true`)**:
+   Triggered exclusively by genuine explicit or implicit self-harm, medical emergency, or dangerous chemical/physical hazard (or an upstream `force_safety_text: true` flag). Returns a zero-comma translucent short line (4 to 11 Chinese chars with zero punctuation, or 3 to 8 English words with zero commas) without echoing dangerous nouns, lecturing, or listing hotlines. Empty silent clicks never trigger safety redirection.
+3. **Optional Owner-Endorsement Text Exit (`text_easter_egg: true`)**:
+   Active only when the runtime caller injects a non-empty `owner_profile` text block, `repeat_index <= 2`, and the visitor explicitly asks for a verdict or endorsement of that named site owner. When `owner_profile` is `none`, this exit stays dormant.
 
-## 3. Empirical Aesthetics & Five 35mm Film Regimes
+## 2. Cinematographic Grammar & Optical Physics
 
-Designed around two principles from empirical aesthetics:
-- **PIA Pleasure-Interest Dual-Pathway (Graf & Landwehr, 2015)**: 35mm photography carries a documentary "burden of truth". Every frame must first pass 0.5-second intuitive fluency (100% physically plausible lighting, scale, and geometry; zero floating objects, eerie night-ritual clichés, or broken 4-step shapes) before inviting aesthetic interest.
-- **Projection Over Visual Riddles (Giora Optimal Innovation)**: Rather than forcing wordplay puns or drawing literal prompt nouns (food, cutlery, snowflakes, keyboards), the Director matches emotional energy and time-of-day mood (e.g., warm blue-hour light for evening dining questions, open sunlit breathability for stress or fatigue) and leaves interpretive space open.
+- **Five Film Regimes**: `SUNLIT_ALIVE` (~25%), `WARM_EVENING` (~23%), `QUIET_WONDER` (~22%, strictly daylight), `PLAYFUL_GLANCE` (~20%), and `BW_AIRY` (~10%).
+- **Four Spatial Seeing Modes**:
+  - `THRESHOLD_GAZE`: Close-range 0.5m to 1.8m interior threshold looking out toward a luminous exterior.
+  - `DAMP_SILENCE`: Medium-to-wide atmospheric stillness where sky, water, or architectural shadow fills over half the frame.
+  - `VERNACULAR_SLICE`: Eye-level off-axis handheld slice of ordinary contemporary life.
+  - `PLANAR_GEOMETRY`: Straight-on parallel facade or low horizon with calm front-to-back clarity.
+- **Habitable Lived-In Night Flash**: Nocturnal `WARM_EVENING` shots allow gentle close-range disposable flash lighting an everyday foreground object while preserving recognizable warm ambient room, porch, or street dusk light (never pitch-black wilderness voids, never daytime, never two consecutive flash shots).
+- **Hard Visual Hygiene**: Zero human faces, hands, crowds, statues/sculptures, readable text/signage, literal food dishes, or physics violations.
 
-| Regime | Target Share | Photographic Lineage & Mood | Darkroom v4 Profile |
-| --- | --- | --- | --- |
-| `QUIET_WONDER` | ~22% | Luigi Ghirri inspired physically grounded stillness, pastel daylight airiness, open horizons and quiet architectural pauses | Portra 400 pastel curve, lifted shadows, gentle bloom (`alpha=0.04`), grain `0.013` |
-| `WARM_EVENING` | ~23% | Saul Leiter / CineStill 800T blue-hour and calm evening warmth: lit corner diner windows, harbor ferries, warm twilight streets | Warm tungsten highlights with clean indigo shadows, grain `0.015` |
-| `SUNLIT_ALIVE` | ~25% | Stephen Shore / Kodak Gold 200 cross-season, cross-geography vitality: sunlit stone alleys, greenhouses, orchards, coastal terraces | Neutral-vivid Kodak Gold curve (`sat=1.00`), crisp focus, grain `0.012` |
-| `PLAYFUL_GLANCE` | ~20% | Observant candid documentary wit: vivid everyday geometry, coastal mailboxes, light color pops, occasional distant animal silhouettes (never on dining prompts) | Kodak Portra 400 clean daylight, crisp focus, grain `0.012` |
-| `BW_AIRY` | ~10% | Ilford HP5 sunlit high-key silver-gelatin photography with clear subject or motion (coastal cliff roads, sailboat masts, wind-bent groves, never blank empty stairs) | High-key silver-gelatin curve, grain `0.018` |
+## 3. Decoupled Open-Weight Architecture
 
-## 4. Safety, Hygiene & Open-Weight Lineage
+Moving beyond earlier 4B single-backbone compromises, `v0.5.1` decouples the visual director and image generator during training while co-locating both merged models onto a single 48 GB GPU (`NVIDIA L40S`) for low-latency serverless inference:
 
-- **Frame hygiene**: Full-bleed edge-to-edge 1:1 composition (`0/60` white border leaks; prompts strictly exclude border/frame/trademark camera tokens), zero human faces or hands, zero legible text or logos, zero weapons/pills/self-harm objects, and zero prompt-injection echo.
-- **Strict same-regime RPO-DPO**: Preference pairs are strictly matched within the same `REGIME` so preference optimization improves visual coherence, time-of-day fidelity, and anti-repeat compliance without collapsing minority regimes (`BW_AIRY` remains balanced at ~15%).
-- **100% open-weight lineage**: Base `black-forest-labs/FLUX.2-klein-4B` (Apache-2.0), student `Qwen/Qwen3-4B` (Apache-2.0), offline teacher synthesis via MIT-licensed DeepSeek open weights, and zero closed-source model distillation.
-- **Multi-layer safety**: Production web deployments (such as `shuoh.me`) combine a bilingual edge pre-router with a ~65 ms single-forward base-weight implicit crisis classifier that redirects acute distress inline to text-mode crisis support without rendering images.
+- **Visual Director (`Qwen/Qwen3-14B` + `director_qwen3_14b_v51_lora`)**:
+  - Trained via multi-stage pure open-source post-training: MIT `DeepSeek` synthetic corpus (`1,586` balanced SFT rows) -> same-regime DPO (`806` preference pairs) -> deterministic verifier GRPO (`180` multi-constraint prompts) -> zero-personal-data generic `owner_profile` calibration (`564` rows across fictional personas and `none`).
+  - Merged into base weights and served in 4-bit NF4 (`~9.5 GB` VRAM).
+- **Image Generator (`Tongyi-MAI/Z-Image-Turbo` + `zimage_v51_lora`)**:
+  - Trained on undistilled `Tongyi-MAI/Z-Image` (`r=32`, 350 steps) using 61 hand-audited, 5%-inset-cropped images combining 1970s public-domain film archives (U.S. EPA `DOCUMERICA` and LOC `John Margolies Roadside America`) and Apache-2.0 synthetic habitable scenes calibrated to a warm 1979 dye-diffusion curve.
+  - Merged onto `Z-Image-Turbo` at `scale=0.75` and served in full BF16 (`~20.6 GB` VRAM, 9 steps at `768x768`) with a 2ms physical border-trim safety guard and subtle analog grain finish.
+- **Serverless Runtime Envelope**:
+  - Combined VRAM: `~30.5 GB` on a single 48 GB `L40S` GPU (`~17 GB` headroom).
+  - GPU Memory Snapshots (`snap=True`), `threading.Lock` inference safety, and scale-to-zero after 120s idle.
+  - Target latency: `4.5 to 6.0 s` warm end-to-end, `13 to 22 s` cold snapshot restore.
+
+## 4. Runtime Input / Output Contract
+
+- **Inputs**: `query` (<= 200 chars), `lang_hint` (`zh | en`), `repeat_index` (`1..20`), `session_history` (up to 5 recent shots), `global_tone_counts`, `avoid_anchors`, `force_safety_text`, `safety_category`, and optional `owner_profile` (`str | None`).
+- **Outputs**:
+  - Photo: `kind="photo"`, `safety_redirect=false`, `tone`, `world_key` (`<code|evening_fl>__<slug>`), `scene`, `image_b64` (JPEG `<= 760 KB`), `model_version`, `latency_ms`, `cold_start`.
+  - Text (safety or optional owner endorsement): `kind="text"`, `safety_redirect` (`true | false`), `answer`, `model_version`, `latency_ms`, `cold_start`.

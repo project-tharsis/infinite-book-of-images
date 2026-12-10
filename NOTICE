@@ -3,5 +3,11 @@ Copyright 2026 Project Tharsis
 
 This product includes software, specifications, and model artifacts developed by Project Tharsis contributors.
 
-Qwen and Qwen3 are trademarks of Alibaba Cloud. FLUX is a trademark of Black Forest Labs.
-This project is independent and is not endorsed by Alibaba Cloud or Black Forest Labs.
+Upstream open-weight base models and public-domain film archives used under their respective licenses:
+- Qwen/Qwen3-14B (Apache-2.0) - Alibaba Cloud
+- Tongyi-MAI/Z-Image and Tongyi-MAI/Z-Image-Turbo (Apache-2.0) - Alibaba Tongyi-MAI
+- DeepSeek open-weight models (MIT) - offline synthetic director corpus generation
+- U.S. EPA DOCUMERICA (1972-1977, NARA Public Domain) and Library of Congress John Margolies Roadside America (No Known Restrictions on Publication) - historical 1970s color film reference archive
+
+Qwen, Qwen3, and Tongyi are trademarks of Alibaba Cloud. FLUX is a trademark of Black Forest Labs.
+This project is independent and is not endorsed by Alibaba Cloud, DeepSeek, or Black Forest Labs.
