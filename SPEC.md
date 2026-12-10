@@ -47,7 +47,7 @@ Moving beyond earlier 4B single-backbone compromises, `v0.5.1` decouples the vis
   - Merged onto `Z-Image-Turbo` at `scale=0.75` and served in full BF16 (`~20.6 GB` VRAM, 9 steps at `768x768`) with a 2ms physical border-trim safety guard and subtle analog grain finish.
 - **Serverless Runtime Envelope**:
   - Combined VRAM: `~30.5 GB` on a single 48 GB `L40S` GPU (`~17 GB` headroom).
-  - GPU Memory Snapshots (`snap=True`), `threading.Lock` inference safety, and scale-to-zero after 120s idle.
+  - GPU Memory Snapshots (`snap=True`), `region="us"`, `threading.Lock` inference safety, `max_containers=2`, and scale-to-zero after 180s idle.
   - Target latency: `4.5 to 6.0 s` warm end-to-end, `13 to 22 s` cold snapshot restore.
 
 ## 4. Runtime Input / Output Contract
