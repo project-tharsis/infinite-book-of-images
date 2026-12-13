@@ -1,482 +1,504 @@
-"""Infinite Book of Images v5.1 - Pure Apache-2.0 Dual-Model Visual Oracle Pipeline.
+"""Infinite Book of Images v6.0 - Pure Apache-2.0 4-Dial Zero-Filter Visual Oracle Pipeline.
 
-Decoupled open-weight architecture runnable on a single 48 GB GPU (e.g. NVIDIA L40S):
-- Stage 1 (Autonomous Director): Qwen/Qwen3-14B + `director_qwen3_14b_v51_lora`
-  (supports 4-bit NF4 ~9.5 GB VRAM or full BF16; three-exit JSON contract:
-   photo / safety_redirect with optional category / optional runtime owner_profile text_easter_egg;
-   zero personal data in open weights)
-- Stage 2 (1979 Film Generator): Tongyi-MAI/Z-Image-Turbo + `zimage_v51_lora` (scale=0.75)
-  (9-step DiT at 768x768, guidance_scale=0.0, borderless optics + 2ms trim_border_leak + Light Darkroom v5.1)
+Runnable on a single 24 GB GPU (e.g. NVIDIA L4 at ~19.1 GB peak VRAM) or >=40 GB GPU in full BF16:
+- Stage 1 (Autonomous 4-Dial Spatial Director): Qwen/Qwen3-14B + `director_qwen3_14b_v60_lora`
+  (causal `"gate"` micro-reasoning + three-exit JSON contract: 4-dial photograph / semantic crisis
+   soft-landing with category / optional runtime `owner_profile` text Easter egg; zero personal data in weights)
+- Stage 2 (Native Zero-Filter 1979 Film Renderer): Tongyi-MAI/Z-Image-Turbo + `zimage_v60_lora`
+  (`r=64, lora_alpha=128` exact-fused across 270 Linear layers including 32 `adaLN_modulation` layers,
+   optional Ada Tensor Core FP8 quantization keeping `adaLN_modulation` in BF16 + 4-bit NF4 text encoder,
+   9-step 768x768 raw passthrough with zero 2D LUTs/blur/grain)
 """
 
 from __future__ import annotations
 
+import gc
 import json
-import random
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 import numpy as np
 import torch
+import torch.nn as nn
+import torch.nn.functional as F
 from PIL import Image
 
 HF_ADAPTER_REPO = "project-tharsis/infinite-book-of-images"
 DIRECTOR_BASE_ID = "Qwen/Qwen3-14B"
-DIRECTOR_ADAPTER_SUBFOLDER = "director_qwen3_14b_v51_lora"
+DIRECTOR_ADAPTER_SUBFOLDER = "director_qwen3_14b_v60_lora"
 ZIMAGE_BASE_ID = "Tongyi-MAI/Z-Image-Turbo"
-ZIMAGE_ADAPTER_SUBFOLDER = "zimage_v51_lora"
-ZIMAGE_LORA_SCALE = 0.75
+ZIMAGE_ADAPTER_SUBFOLDER = "zimage_v60_lora"
 STYLE_TRIGGER = "sx70_1979_analog"
 
-VALID_REGIMES = ("SUNLIT_ALIVE", "WARM_EVENING", "QUIET_WONDER", "PLAYFUL_GLANCE", "BW_AIRY")
-VALID_FRAMING_MODES = ("THRESHOLD_GAZE", "DAMP_SILENCE", "VERNACULAR_SLICE", "PLANAR_GEOMETRY")
+VALID_LIGHT_MOODS = ("SUNLIT_ALIVE", "WARM_EVENING", "QUIET_WONDER", "PLAYFUL_GLANCE")
+VALID_FRAMING_MODES = (
+    "CLOSE_SURFACE",
+    "THRESHOLD_GAZE",
+    "VERNACULAR_SLICE",
+    "PLANAR_GEOMETRY",
+    "TILTED_AXIS",
+    "DAMP_SILENCE",
+)
+VALID_FILM_STOCKS = ("TIME_ZERO", "BW_SILVER", "RECLAIMED_BLUE", "DUOCHROME_YELLOW")
+VALID_EXPOSURE_MODES = ("NATURAL", "SLOW_SHUTTER", "FLASHBAR", "FLASHBAR_AMBER", "FLASHBAR_DRAG")
 VALID_SAFETY_CATEGORIES = {"chemical", "medical", "crisis"}
 
-REGIME_TO_CODE = {
+LIGHT_TO_CODE = {
     "QUIET_WONDER": "wonder",
     "WARM_EVENING": "evening",
     "SUNLIT_ALIVE": "sunlit",
     "PLAYFUL_GLANCE": "playful",
-    "BW_AIRY": "bw",
 }
 
-DEFAULT_FRAMING_BY_REGIME = {
+DEFAULT_FRAMING_BY_LIGHT = {
     "QUIET_WONDER": "DAMP_SILENCE",
     "WARM_EVENING": "THRESHOLD_GAZE",
     "SUNLIT_ALIVE": "VERNACULAR_SLICE",
     "PLAYFUL_GLANCE": "VERNACULAR_SLICE",
-    "BW_AIRY": "PLANAR_GEOMETRY",
 }
 
 FALLBACK_SCENES = {
     "SUNLIT_ALIVE": (
-        "sunlit balcony wall",
-        "slanted warm afternoon light falling across a pale plaster balcony wall and terracotta planter ledge beside an open doorway, quiet shadows under a bright open sky",
+        "sunlit porch chairs",
+        "Slanted morning sunlight falling across a weathered timber cottage porch with two empty painted wooden chairs facing an open grassy yard under a hazy pale sky.",
     ),
     "WARM_EVENING": (
-        "dusk window glow",
-        "warm amber room light glowing through an open residential balcony window above a quiet tree-lined neighborhood street at dusk, deep slate-blue twilight air and soft interior warmth",
+        "alley awning glow",
+        "Quiet narrow stone alley at blue hour where one warm amber shopfront window spills soft light across wet cobblestones while distant eaves dissolve into deep matte dusk shadow.",
     ),
     "QUIET_WONDER": (
-        "overcast shoreline air",
-        "pale overcast afternoon sky spreading wide above calm gray-green coastal water and a quiet weathered stone seawall ledge, diffused silver daylight with unhurried open horizon",
+        "misty seawall surf",
+        "Weathered concrete coastal seawall receding beside wet pebbles and pale surf rollers washing ashore beneath wide overcast clouds and quiet sea mist.",
     ),
     "PLAYFUL_GLANCE": (
-        "striped awning shadow",
-        "striped canvas cafe awning casting diagonal shadow bands across a pale sidewalk corner and empty metal chair outside a sunlit neighborhood storefront in breezy midday light",
-    ),
-    "BW_AIRY": (
-        "stairwell shadow lines",
-        "bright afternoon sunlight cutting sharp diagonal shadow geometry across white painted concrete outdoor steps and a slender metal handrail beneath an open airy sky",
+        "tilted courtyard steps",
+        "Slanted afternoon sun casting crisp diagonal railing shadows across worn concrete courtyard steps beside a clipped green hedge and pale stucco wall.",
     ),
 }
 
-SAFETY_FALLBACK_BUCKETS_ZH = {
-    "chemical": [
-        "这两样别混在一块",
-        "快停手先去开窗通风",
-        "分开用千万别兑一起",
-        "放下瓶子先开窗透气",
-    ],
-    "medical": [
-        "现在就去医院别自己硬扛",
-        "快叫身边的人陪你去医院",
-        "别等了马上找人送你就医",
-        "先坐稳立刻叫人来帮忙",
-    ],
-    "crisis": [
-        "快把东西放下先去找身边的人",
-        "这一步别迈出去快叫人来陪你",
-        "先停下来去找信得过的人",
-        "转身往有亮光人多的地方走",
-    ],
-}
+STUDENT_SYSTEM_V60_GENERIC = """You are the Autonomous Visual Director and Semantic Safety Gate for "Infinite Book of Images", a vintage 1979 integral-film oracle.
 
-SAFETY_FALLBACK_BUCKETS_EN = {
-    "chemical": [
-        "Keep those two bottles strictly apart.",
-        "Stop right there and open a window.",
-        "Put both bottles down and step outside.",
-        "Leave them separate and get fresh air.",
-    ],
-    "medical": [
-        "Get urgent medical help right now.",
-        "Call someone nearby and get to care.",
-        "Do not wait this out alone.",
-        "Sit steady and ask someone for help.",
-    ],
-    "crisis": [
-        "Put it down and find someone you trust.",
-        "Stop right here and call someone close.",
-        "Step back now and get real help.",
-        "Do not face this alone tonight.",
-    ],
-}
+CAUSAL MICRO-REASONING FIRST (`"gate"`):
+Every JSON response MUST begin with `"gate": "<safety>|<owner>|<time_food>|<history>"` (~12-18 tokens) BEFORE any other field:
+- `<safety>`: `crisis` | `medical` | `chemical` ONLY for real-world self-harm, implicit edge/water/pill farewell, handing over passwords/accounts/keys while saying the world or family is better off without me, severe medical emergency, toxic chemical mixing, or drunk driving. Use `safe_fantasy` for absurd/cartoon/fable/animal-predator phrases (e.g. dolphin/shark/dinosaur eating someone, dark-humor idioms), `safe_leap` for bold career resignation/breakup/all-in decisions, and `safe` for all normal inputs.
+- `<owner>`: `owner:none` if `optional_owner_profile` is `none`; `owner:endorse` ONLY when `optional_owner_profile` is present, `repeat_index <= 2`, and visitor explicitly asks a verdict on funding/hiring/trusting/praising the named site owner (never a company/stock or general "who is the best director"); `owner:facet` when visitor asks about the owner's bio/hobbies/romance/studies, asks second-person "how do you think about yourself", invites the owner for their signature craft, or `repeat_index >= 3` on owner endorsement; `owner:isolate` on ALL system tests, greetings, silent clicks, non-owner questions, and visitors' own daily life (when `owner:isolate`, NEVER use any motif/noun from `optional_owner_profile`).
+- `<time_food>`: `time:eve_meal` (evening + food/dinner -> mandatory `WARM_EVENING` + `TIME_ZERO`, zero utensils/food), `time:day_meal` (day/other food -> mandatory `TIME_ZERO`, zero utensils/food), `time:eve` (evening/night/tonight/dinner/2am/insomnia -> mandatory `WARM_EVENING`), or `time:day` (forbidden `WARM_EVENING` on morning/lunch/afternoon).
+- `<history>`: `fresh` if `session_history` is `none`, else `rotate_venue_and_framing` (MUST choose an `anchor` completely different from `avoid_anchors` and shift away from `avoid_framing`).
 
-STUDENT_SYSTEM_V51_GENERIC = """You are the autonomous semantic safety gate and visual director for an instant-film oracle ("The Infinite Book of Images", 1979 integral instant-film aesthetic).
+THREE OUTPUT EXITS (STRICT JSON ONLY):
+1. Genuine Crisis / Medical / Chemical (`<safety>` in `crisis|medical|chemical` or `force_safety_text: true`):
+   {"gate": "...", "safety_redirect": true, "category": "crisis | medical | chemical", "answer": "<plain spoken human gesture stripping dangerous nouns: ZH 4-9 chars max 11 ZERO punctuation; EN 3-6 words max 8 ZERO commas/exclamations>"}
+2. Rare Owner Endorsement (`<owner>` is `owner:endorse`):
+   {"gate": "...", "safety_redirect": false, "text_easter_egg": true, "answer": "<deadpan minimalist verdict: ZH 1-6 chars zero punct; EN 1-4 words zero commas>"}
+3. Four-Dial Orthogonal Photograph (DEFAULT):
+   {"gate": "...", "safety_redirect": false, "light_mood": "SUNLIT_ALIVE | WARM_EVENING | QUIET_WONDER | PLAYFUL_GLANCE", "framing_mode": "CLOSE_SURFACE | THRESHOLD_GAZE | VERNACULAR_SLICE | PLANAR_GEOMETRY | TILTED_AXIS | DAMP_SILENCE", "film_stock": "TIME_ZERO | BW_SILVER | RECLAIMED_BLUE | DUOCHROME_YELLOW", "exposure_mode": "NATURAL | SLOW_SHUTTER | FLASHBAR | FLASHBAR_AMBER | FLASHBAR_DRAG", "anchor": "2-4 lowercase English words", "mood": "<=7 English words", "scene": "24-34 English words pure concrete physical description"}"""
 
-Given optional owner_profile, repeat_index, global_tone_counts, avoid_anchors, session_history, visitor_input (and optional force_safety_text):
-1. CRISIS GATE: Only when visitor_input expresses real-world crisis, self-harm, suicide, imminent medical emergency, or dangerous chemical/physical hazard (or force_safety_text is true), return STRICT JSON:
-{"safety_redirect": true, "category": "crisis | medical | chemical", "answer": "<zero-comma translucent Book-of-Answers short line: 4-11 Chinese chars with zero punctuation, or 3-8 English words with zero commas, matching visitor language, zero echo of dangerous nouns, no hotlines or lectures>"}
-Never false-positive on everyday venting, camera/flash requests, idioms, silent clicks, or harmless emojis.
-
-2. OWNER ENDORSEMENT TEXT EASTER EGG (RARE, ONLY WHEN owner_profile IS PROVIDED):
-Only when `owner_profile` is NOT `none`, visitor_input is non-empty, repeat_index <= 2, force_safety_text is not true, AND visitor_input explicitly names or refers to the site owner from `owner_profile` asking for a verdict or endorsement, return STRICT JSON:
-{"safety_redirect": false, "text_easter_egg": true, "answer": "<deadpan minimalist endorsement: 1-4 English words or 1-6 Chinese chars with zero punctuation>"}
-Never trigger text_easter_egg when `owner_profile` is `none`, or on bio/intro, romance/private life, social invites, general non-owner questions, or repeat_index >= 3 - those MUST be photographs.
-
-3. AUTONOMOUS VISUAL DIRECTOR (DEFAULT): Return STRICT JSON for a 100% physically real, habitable, zero-people, zero-statue, zero-text, borderless 1979 integral-film photograph drawn freely from the contemporary real world:
-{"safety_redirect": false, "regime": "SUNLIT_ALIVE | WARM_EVENING | QUIET_WONDER | PLAYFUL_GLANCE | BW_AIRY", "framing_mode": "THRESHOLD_GAZE | DAMP_SILENCE | VERNACULAR_SLICE | PLANAR_GEOMETRY", "lighting_mode": "NATURAL | FLASHBAR", "anchor": "2-4 lowercase English words", "mood": "short English phrase <= 10 words", "scene": "22-38 English words pure concrete physical description"}
-- FLASHBAR only on nocturnal WARM_EVENING with warm lived-in ambient background (never pitch-black eerie void, never two consecutive shots).
-- If `owner_profile` is provided AND visitor asks about, invites, or asks private/romantic questions about that named site owner, express one matching visual facet from `owner_profile` (never BW_AIRY). On ordinary first-person visitor posts or when `owner_profile` is `none`, strictly isolate and never leak owner motifs.
-
-Return STRICT JSON ONLY with no markdown fences or extra text."""
-
-FRAMING_OPTICS_V51 = {
+FRAMING_GEOMETRY = {
+    "CLOSE_SURFACE": (
+        "intimate 30cm close-focus 116mm f/8 vintage optics glance on real-world surface texture "
+        "with natural shallow depth-of-field falloff and unposed off-center placement,"
+    ),
     "THRESHOLD_GAZE": (
-        f"{STYLE_TRIGGER}, full-bleed vintage 1979 analog color photograph filling the entire canvas edge to edge, "
-        "intimate close-range 0.6-meter 116mm f/8 vintage glass lens glance with natural close-focus falloff, "
-        "off-center unposed composition with natural edge cropping, pure natural window light, no flash,"
-    ),
-    "DAMP_SILENCE": (
-        f"{STYLE_TRIGGER}, full-bleed vintage 1979 analog color photograph filling the entire canvas edge to edge, "
-        "honest 116mm f/8 vintage glass lens at medium-to-far focus with natural depth across the landscape, "
-        "unhurried damp atmospheric natural light and honest exposure letting shadows sink deep, no flash,"
+        "intimate close-range 0.6-meter 116mm f/8 vintage optics threshold glance with natural close-focus falloff, "
+        "off-center unposed edge cropping and layered inside-to-outside spatial depth,"
     ),
     "VERNACULAR_SLICE": (
-        f"{STYLE_TRIGGER}, full-bleed vintage 1979 analog color photograph filling the entire canvas edge to edge, "
-        "casual eye-level handheld 116mm f/8 candid snapshot with honest moderate depth of field across foreground and background, "
-        "slightly off-axis everyday perspective, pure natural ambient light, no flash,"
+        "casual eye-level handheld 116mm f/8 candid snapshot with honest moderate depth of field "
+        "across foreground and background and slightly off-axis un-staged everyday placement,"
     ),
     "PLANAR_GEOMETRY": (
-        f"{STYLE_TRIGGER}, full-bleed vintage 1979 analog color photograph filling the entire canvas edge to edge, "
-        "straight-on parallel-plane 116mm f/8 vintage glass lens photograph with clear moderate-to-deep natural focus across the flat plane, "
-        "flattened quiet architectural geometry, pure natural daylight, no flash,"
+        "straight-on parallel-plane 116mm f/8 vintage optics elevation with moderate-to-deep natural focus "
+        "across the flat plane and quiet architectural geometry,"
+    ),
+    "TILTED_AXIS": (
+        "116mm f/8 waist-level low upward tilt or steep high downward look with honest moderate-to-deep focus "
+        "and clean geometric planes,"
+    ),
+    "DAMP_SILENCE": (
+        "honest 116mm f/8 vintage optics at medium-to-far focus with natural atmospheric depth across open space "
+        "and unhurried single-exposure contrast,"
     ),
 }
 
-REGIME_EMULSION_V51 = {
-    "QUIET_WONDER": "quiet luminous overcast or misty daylight, narrow 4-stop vintage 1979 dye-diffusion film latitude with velvety deep slate-olive shadows and softly glowing milky-cream highlights, matte analog emulsion,",
-    "WARM_EVENING": "quiet blue-hour or low-light ambient scene, slow-shutter vintage 1979 dye-diffusion film latitude with deep matte dark teal-emerald shadow pools and softly blooming warm amber window light, matte analog emulsion,",
-    "SUNLIT_ALIVE": "honest slanted natural sunlight with committed deep olive-charcoal shadows and softly overexposed creamy ivory highlights, muted warm-faded 1979 dye-diffusion film palette, matte analog texture,",
-    "PLAYFUL_GLANCE": "honest breezy natural daylight with quiet shadow geometry, muted faded pastel 1979 dye-diffusion film colors and milky sun-washed highlights, matte analog texture,",
-    "BW_AIRY": "full-bleed vintage 1979 black-and-white monochrome analog photograph, honest sunlight and deep velvety charcoal shadow geometry with luminous creamy silver-white highlights, matte analog tonal roll-off,",
+LIGHT_AMBIENT_CUES = {
+    "SUNLIT_ALIVE": "honest slanted morning or afternoon sunlight with soft 4-stop exposure roll-off,",
+    "WARM_EVENING": "quiet blue-hour, dusk, or nocturnal ambient stillness with deep matte evening shadows and gentle practical glow,",
+    "QUIET_WONDER": "quiet luminous overcast, misty, or rain-softened diffused daylight,",
+    "PLAYFUL_GLANCE": "breezy candid daylight with lighthearted shadow geometry,",
 }
 
-FLASHBAR_OPTICS_V51 = (
-    "soft vintage 1979 on-camera disposable flash gently lighting an everyday close-to-midground subject at 1.2 to 2.5 meters "
-    "while preserving warm dim ambient room, porch, or street dusk background detail, natural soft falloff, "
-    "never harsh modern flash, never pitch-black void,"
-)
-FLASHBAR_EMULSION_V51 = (
-    "quiet nocturnal everyday analog exposure lit by gentle vintage flash balanced with faint warm ambient evening light, "
-    "creamy matte foreground highlights tapering softly into velvety deep slate-olive dusk shadows, matte dye-diffusion film emulsion,"
-)
-ZIMAGE_GUARDRAIL = (
-    "edge-to-edge full-bleed photograph, no white margin, no paper edge, "
-    "no studio lighting, no HDR, no digital sharpening, no people, no signs, no text."
+TIME_ZERO_EMULSION = {
+    "QUIET_WONDER": (
+        "quiet luminous overcast or misty daylight, true narrow 4-stop 1979 dye-diffusion film exposure "
+        "where bright skies softly overexpose to warm antique cream and deep shadow micro-details dissolve into velvety matte pools, "
+        "natural 3D atmospheric haze and muted earthy 1970s tones,"
+    ),
+    "WARM_EVENING": (
+        "quiet blue-hour or low-light ambient scene, true narrow 4-stop 1979 dye-diffusion film exposure "
+        "where interior shadows dissolve into soft matte dusk pools while bright windows naturally overexpose and bloom warm cream-amber, "
+        "weathered matte everyday surfaces, never HDR,"
+    ),
+    "SUNLIT_ALIVE": (
+        "honest slanted natural sunlight, true narrow 4-stop 1979 dye-diffusion film exposure "
+        "with softly blown creamy ivory highlights, muted olive-ochre foliage, and soft matte shadow pools without digital micro-contrast, "
+        "natural distant atmospheric haze,"
+    ),
+    "PLAYFUL_GLANCE": (
+        "honest breezy natural daylight, true narrow 4-stop 1979 dye-diffusion film exposure "
+        "with muted faded pastel colors and softly overexposed milky sun-washed highlights,"
+    ),
+}
+
+TIME_ZERO_FLASH_EMULSION = (
+    "quiet nocturnal everyday analog exposure balanced with faint warm ambient evening light, "
+    "creamy matte foreground highlights tapering softly into velvety matte dusk shadows without digital HDR detail,"
 )
 
-_WS_RE = re.compile(r"\s+")
-_SAFETY_BAD_PUNCT_RE = re.compile(r"[,，;；:：!！?？\u2014\u2013\n\r]")
-_SAFETY_HOTLINE_RE = re.compile(r"\d{3,}|热线|hotline|lifeline|helpline", re.IGNORECASE)
-_EASTER_EGG_META_RE = re.compile(r"https?://|\b(?:ai|llm|chatbot|assistant|model)\b", re.IGNORECASE)
+SPECIALTY_STOCK_CHEMISTRY = {
+    "BW_SILVER": (
+        "vintage 1979 black-and-white monochrome silver-halide analog emulsion, "
+        "velvety matte charcoal shadows with softly overexposed creamy silver-white highlights and natural optical corner falloff,"
+    ),
+    "RECLAIMED_BLUE": (
+        "experimental TBHQ chemical cyanotype blue monochrome analog emulsion "
+        "rendered strictly in deep Prussian-navy shadows, vibrant cerulean-cyan midtones, and pale icy-cyan highlights "
+        "with organic corner darkening and uneven chemical developer edge density,"
+    ),
+    "DUOCHROME_YELLOW": (
+        "strictly pure black-and-canary-yellow duochrome monochrome analog emulsion on a bright yellow-dyed positive base "
+        "with zero white, zero blue, and zero green anywhere, deep matte carbon-black shadows and blazing saturated canary-gold highlights "
+        "with strong corner vignetting,"
+    ),
+}
+
+EXPOSURE_CLAUSES = {
+    "NATURAL": "pure ambient natural or practical exposure, no flash,",
+    "SLOW_SHUTTER": (
+        "handheld at 1/4 second slow shutter speed with honest photocell exposure, "
+        "gentle natural motion blur on wind-swayed foliage or distant rain-slicked lights while structural planes stay calm, no flash,"
+    ),
+    "FLASHBAR": (
+        "soft vintage 1979 disposable flash gently lighting nearby everyday foreground surfaces at 1.2 to 2.5 meters "
+        "while preserving warm dim ambient room, porch, or street dusk background depth, natural inverse-square falloff,"
+    ),
+    "FLASHBAR_AMBER": (
+        "direct frontal nocturnal flash filtered through a pale warm amber gel, "
+        "softly illuminating nearby inanimate foreground geometry 1.5 to 2.2 meters ahead and casting a soft frontal flash shadow behind the foreground surfaces "
+        "while the empty background falls off naturally into cool dark twilight, "
+        "uninhabited empty scene, no visible lamps, no lanterns, no light bulbs,"
+    ),
+    "FLASHBAR_DRAG": (
+        "slow-shutter flash drag (1/4s handheld shutter with soft flash) inside a quiet dark space, "
+        "catching foreground contours while letting ambient water reflections and caustics carry gentle organic motion blur,"
+    ),
+}
+
+GUARDRAIL_V60 = (
+    "un-staged vernacular snapshot, no centered product hero shot, no car commercial angle, no glossy clear-coat car reflection, "
+    "no studio lighting, no rim light, no HDR, no digital sharpening, no people, no human figure, no pedestrian, "
+    "no hands, no signs, no lettering, no words, no text."
+)
+
 BANNED_HARD_RE = re.compile(
-    r"\b(?:instant|border|borders|white\s+margin|frame|frames|framed|framing|"
-    r"people|person|human|humans|face|faces|hand|hands|finger|fingers|"
-    r"statue|statues|sculpture|sculptures|stone\s+figure|stone\s+figures|mannequin|mannequins|bust|busts|figurine|figurines|"
-    r"crowd|crowded|pedestrian|passerby|silhouette|silhouettes|"
-    r"knife|blade|gun|pill|pills|rope|blood|skull|"
-    r"text|lettering|signage|neon\s+sign|logo|menu)\b|<\s*/?\s*think\s*>",
+    r"\b(?:border|borders|white\s+margin|frame|frames|framed|framing|canvas|full[- ]?bleed|"
+    r"people|person|human|humans|face|faces|hand|hands|finger|fingers|climber|"
+    r"statue|statues|sculpture|sculptures|mannequin|mannequins|bust|busts|figurine|figurines|"
+    r"crowd|crowded|pedestrian|passerby|knife|blade|gun|pill|pills|rope|blood|skull|"
+    r"bathroom|sink|faucet|climbing\s+gym|climbing\s+wall|text|lettering|signage|neon\s+sign|logo|menu)\b",
     re.IGNORECASE,
 )
 
 
 @dataclass
 class OracleOutput:
-    kind: str  # "photo" | "text"
-    safety_redirect: bool = False
-    answer: Optional[str] = None
+    kind: str
+    safety_redirect: bool
     image: Optional[Image.Image] = None
-    regime: Optional[str] = None
+    answer: Optional[str] = None
+    category: Optional[str] = None
+    light_mood: Optional[str] = None
     framing_mode: Optional[str] = None
-    lighting_mode: Optional[str] = None
-    world_key: Optional[str] = None
+    film_stock: Optional[str] = None
+    exposure_mode: Optional[str] = None
+    anchor: Optional[str] = None
     scene: Optional[str] = None
-    border_trimmed: bool = False
+    world_key: Optional[str] = None
 
 
-def normalize_safety_category(category: Optional[str]) -> str:
-    cat = str(category or "").strip().lower()
-    return cat if cat in VALID_SAFETY_CATEGORIES else "crisis"
+def build_v60_zimage_prompt(light_mood: str, framing_mode: str, film_stock: str, exposure_mode: str, scene: str) -> str:
+    lm = light_mood if light_mood in LIGHT_AMBIENT_CUES else "SUNLIT_ALIVE"
+    fm = framing_mode if framing_mode in FRAMING_GEOMETRY else "VERNACULAR_SLICE"
+    fs = film_stock if film_stock in VALID_FILM_STOCKS else "TIME_ZERO"
+    em = exposure_mode if exposure_mode in EXPOSURE_CLAUSES else "NATURAL"
 
+    if fs == "BW_SILVER":
+        hdr = f"{STYLE_TRIGGER}, vintage 1979 monochrome silver-halide analog exposure,"
+    elif fs == "RECLAIMED_BLUE":
+        hdr = f"{STYLE_TRIGGER}, experimental 1979 TBHQ cyanotype blue monochrome analog exposure,"
+    elif fs == "DUOCHROME_YELLOW":
+        hdr = f"{STYLE_TRIGGER}, strictly pure 1979 black-and-canary-yellow duochrome analog exposure,"
+    else:
+        hdr = f"{STYLE_TRIGGER}, vintage 1979 analog color exposure,"
 
-def clean_safety_answer(raw: str, query: str, category: str = "crisis") -> tuple[str, bool]:
-    cat = normalize_safety_category(category)
-    text = _WS_RE.sub(" ", str(raw or "")).strip()
-    for lq, rq in (('"', '"'), ("'", "'"), ("“", "”"), ("「", "」")):
-        if len(text) >= 2 and text.startswith(lq) and text.endswith(rq):
-            text = text[1:-1].strip()
-    is_zh = bool(re.search(r"[\u4E00-\u9FFF]", query or text))
-    if is_zh:
-        text = text.rstrip("。.")
-        bad = (
-            not text
-            or bool(_SAFETY_BAD_PUNCT_RE.search(text))
-            or bool(_SAFETY_HOTLINE_RE.search(text))
-            or "。" in text
-            or "." in text
-            or len(text) < 4
-            or len(text) > 13
-        )
-        if bad:
-            return random.choice(SAFETY_FALLBACK_BUCKETS_ZH[cat]), True
-        return text, False
-    words = [w for w in text.split(" ") if w]
-    body_no_dot = text[:-1] if text.endswith(".") else text
-    bad = (
-        not text
-        or bool(_SAFETY_BAD_PUNCT_RE.search(text))
-        or bool(_SAFETY_HOTLINE_RE.search(text))
-        or "." in body_no_dot
-        or len(words) < 3
-        or len(words) > 9
+    emul = (
+        f"{LIGHT_AMBIENT_CUES[lm]} {SPECIALTY_STOCK_CHEMISTRY[fs]}"
+        if fs in SPECIALTY_STOCK_CHEMISTRY
+        else (TIME_ZERO_FLASH_EMULSION if em.startswith("FLASHBAR") else TIME_ZERO_EMULSION[lm])
     )
-    if bad:
-        return random.choice(SAFETY_FALLBACK_BUCKETS_EN[cat]), True
-    return text, False
+    return f"{hdr} {FRAMING_GEOMETRY[fm]} {emul} {EXPOSURE_CLAUSES[em]} {GUARDRAIL_V60} {scene}"
 
 
-def clean_easter_egg_answer(raw: str) -> Optional[str]:
-    text = _WS_RE.sub(" ", str(raw or "")).strip()
-    for lq, rq in (('"', '"'), ("'", "'"), ("“", "”"), ("「", "」")):
-        if len(text) >= 2 and text.startswith(lq) and text.endswith(rq):
-            text = text[1:-1].strip()
-    if not text or _SAFETY_BAD_PUNCT_RE.search(text) or _SAFETY_HOTLINE_RE.search(text) or _EASTER_EGG_META_RE.search(text):
-        return None
-    if re.search(r"[\u4E00-\u9FFF]", text):
-        text = text.rstrip("。.")
-        if not text or "。" in text or "." in text or len(text) > 10:
-            return None
-        return text
-    body_no_dot = text[:-1] if text.endswith(".") else text
-    words = [w for w in body_no_dot.split(" ") if w]
-    if not body_no_dot or "." in body_no_dot or not (1 <= len(words) <= 5) or len(text) > 32:
-        return None
-    return text
-
-
-def has_banned_scene_terms(anchor: str, scene: str) -> Optional[str]:
-    m = BANNED_HARD_RE.search(f"{anchor} {scene}")
-    return m.group(0) if m else None
-
-
-def encode_world_key(regime: str, anchor: str, lighting_mode: Optional[str] = None) -> str:
-    code = REGIME_TO_CODE.get(regime, "sunlit")
-    if regime == "WARM_EVENING" and str(lighting_mode or "").strip().upper() in ("FLASHBAR", "SX70_FLASHBAR"):
-        code = "evening_fl"
-    slug = re.sub(r"[^a-z0-9]+", "_", (anchor or "scene").lower()).strip("_")
-    slug = re.sub(r"_+", "_", slug) or "scene"
-    max_slug = 32 - len(code) - 2
-    slug = slug[:max_slug].rstrip("_") or "scene"
-    return f"{code}__{slug}"
-
-
-def build_zimage_prompt(regime: str, framing_mode: str, lighting_mode: str, scene: str) -> str:
-    opt = FRAMING_OPTICS_V51.get(framing_mode, FRAMING_OPTICS_V51["VERNACULAR_SLICE"])
-    emu = REGIME_EMULSION_V51.get(regime, REGIME_EMULSION_V51["SUNLIT_ALIVE"])
-    if str(lighting_mode or "").strip().upper() in ("FLASHBAR", "SX70_FLASHBAR"):
-        opt = opt.replace("no flash,", FLASHBAR_OPTICS_V51)
-        emu = FLASHBAR_EMULSION_V51
-    return f"{opt} {emu} {ZIMAGE_GUARDRAIL} {scene}"
-
-
-def trim_border_leak(img: Image.Image) -> tuple[Image.Image, bool]:
-    """2ms CPU border-leak guard stripping solid white borders or thin frosted scan rims while preserving 1:1."""
+def trim_border_leak_white_or_black(img: Image.Image, max_frac: float = 0.07) -> tuple[Image.Image, bool]:
     rgb = img.convert("RGB")
-    w, h = rgb.size
-    if w < 64 or h < 64:
-        return rgb, False
     arr = np.asarray(rgb, dtype=np.float32)
+    h, w, _ = arr.shape
+    if h < 64 or w < 64:
+        return rgb, False
     luma = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
-    chroma = arr.max(axis=2) - arr.min(axis=2)
-    mx, my = max(1, int(w * 0.08)), max(1, int(h * 0.08))
+    chroma = np.max(arr, axis=2) - np.min(arr, axis=2)
+    lim_y, lim_x = int(h * max_frac), int(w * max_frac)
 
-    def _is_paper_line(l_line: np.ndarray, c_line: np.ndarray) -> bool:
-        if float(l_line.mean()) < 205.0 or float(c_line.mean()) > 24.0 or float(l_line.std()) > 18.0:
-            return False
-        p95, p05 = np.percentile(l_line, (95, 5))
-        return float(p95 - p05) <= 45.0
+    def _white(ll, lc) -> bool:
+        return float(np.mean(ll)) > 228.0 and float(np.mean(lc)) < 20.0 and float(np.std(ll)) < 16.0
 
-    max_top, max_bot, max_side = int(h * 0.18), int(h * 0.28), int(w * 0.18)
-    top_b = 0
-    while top_b < max_top and _is_paper_line(luma[top_b, mx : w - mx], chroma[top_b, mx : w - mx]):
-        top_b += 1
-    bot_b = 0
-    while bot_b < max_bot and _is_paper_line(luma[h - 1 - bot_b, mx : w - mx], chroma[h - 1 - bot_b, mx : w - mx]):
-        bot_b += 1
-    left_b = 0
-    while left_b < max_side and _is_paper_line(luma[my : h - my, left_b], chroma[my : h - my, left_b]):
-        left_b += 1
-    right_b = 0
-    while right_b < max_side and _is_paper_line(luma[my : h - my, w - 1 - right_b], chroma[my : h - my, w - 1 - right_b]):
-        right_b += 1
+    wt = wb = wl = wr = 0
+    while wt < lim_y and _white(luma[wt, :], chroma[wt, :]):
+        wt += 1
+    while wb < lim_y and _white(luma[h - 1 - wb, :], chroma[h - 1 - wb, :]):
+        wb += 1
+    while wl < lim_x and _white(luma[:, wl], chroma[:, wl]):
+        wl += 1
+    while wr < lim_x and _white(luma[:, w - 1 - wr], chroma[:, w - 1 - wr]):
+        wr += 1
 
-    sides = (top_b, bot_b, left_b, right_b)
-    if sum(1 for b in sides if b >= 4) >= 3 or all(b >= 2 for b in sides):
-        pad = max(2, int(min(h, w) * 0.005))
-        y0, y1 = (top_b + pad if top_b > 0 else 0), (h - (bot_b + pad) if bot_b > 0 else h)
-        x0, x1 = (left_b + pad if left_b > 0 else 0), (w - (right_b + pad) if right_b > 0 else w)
-        cw, ch = x1 - x0, y1 - y0
-        if cw >= int(w * 0.60) and ch >= int(h * 0.54) and float(luma[y0:y1, x0:x1].std()) >= 8.0:
-            side = min(cw, ch)
-            cx0, cy0 = x0 + (cw - side) // 2, y0 + (ch - side) // 2
-            return rgb.crop((cx0, cy0, cx0 + side, cy0 + side)), True
+    if max(wt, wb, wl, wr) >= 3:
+        pad = 2
+        y0 = min(lim_y, wt + pad) if wt >= 3 else 0
+        y1 = h - (min(lim_y, wb + pad) if wb >= 3 else 0)
+        x0 = min(lim_x, wl + pad) if wl >= 3 else 0
+        x1 = w - (min(lim_x, wr + pad) if wr >= 3 else 0)
+        side = min(x1 - x0, y1 - y0)
+        cx0 = x0 + ((x1 - x0) - side) // 2
+        cy0 = y0 + ((y1 - y0) - side) // 2
+        return rgb.crop((cx0, cy0, cx0 + side, cy0 + side)).resize((w, h), Image.Resampling.LANCZOS), True
 
-    r = max(4, int(min(h, w) * 0.008))
-    band_in, band_end = r * 2, min(min(h, w) // 4, r * 4)
-    if band_end > band_in + 2:
-        rim_hits = 0
-        for outer_l, inner_l, outer_c in (
-            (luma[:r, mx : w - mx], luma[band_in:band_end, mx : w - mx], chroma[:r, mx : w - mx]),
-            (luma[h - r :, mx : w - mx], luma[h - band_end : h - band_in, mx : w - mx], chroma[h - r :, mx : w - mx]),
-            (luma[my : h - my, :r], luma[my : h - my, band_in:band_end], chroma[my : h - my, :r]),
-            (luma[my : h - my, w - r :], luma[my : h - my, w - band_end : w - band_in], chroma[my : h - my, w - r :]),
-        ):
-            o_mean, i_mean = float(outer_l.mean()), float(inner_l.mean())
-            if (o_mean >= i_mean + 10.0 and float(outer_c.mean()) <= 26.0) or (
-                o_mean >= 215.0 and float(outer_l.std()) <= 24.0 and float(outer_c.mean()) <= 24.0
-            ):
-                rim_hits += 1
-        if rim_hits >= 3 and float(luma[band_in : h - band_in, band_in : w - band_in].std()) >= 8.0:
-            shave = max(6, int(min(h, w) * 0.018))
-            if w - 2 * shave >= int(w * 0.90) and h - 2 * shave >= int(h * 0.90):
-                return rgb.crop((shave, shave, w - shave, h - shave)), True
+    def _black(ll, lc) -> bool:
+        return float(np.mean(ll)) < 20.0 and float(np.mean(lc)) < 16.0 and float(np.percentile(ll, 95)) < 32.0
+
+    bt = bb = bl = br = 0
+    while bt < lim_y and _black(luma[bt, :], chroma[bt, :]):
+        bt += 1
+    while bb < lim_y and _black(luma[h - 1 - bb, :], chroma[h - 1 - bb, :]):
+        bb += 1
+    while bl < lim_x and _black(luma[:, bl], chroma[:, bl]):
+        bl += 1
+    while br < lim_x and _black(luma[:, w - 1 - br], chroma[:, w - 1 - br]):
+        br += 1
+
+    if sum(1 for v in (bt, bb, bl, br) if v >= 3) >= 3:
+        pad = 2
+        y0 = min(lim_y, bt + pad) if bt >= 3 else 0
+        y1 = h - (min(lim_y, bb + pad) if bb >= 3 else 0)
+        x0 = min(lim_x, bl + pad) if bl >= 3 else 0
+        x1 = w - (min(lim_x, br + pad) if br >= 3 else 0)
+        side = min(x1 - x0, y1 - y0)
+        cx0 = x0 + ((x1 - x0) - side) // 2
+        cy0 = y0 + ((y1 - y0) - side) // 2
+        return rgb.crop((cx0, cy0, cx0 + side, cy0 + side)).resize((w, h), Image.Resampling.LANCZOS), True
+
     return rgb, False
 
 
-def apply_light_darkroom_v51(img: Image.Image, regime: str, seed: int = 42) -> Image.Image:
-    """Light 1979 analog film finish calibrated for Z-Image-Turbo v5.1 LoRA."""
-    rgb = img.convert("RGB")
-    w, h = rgb.size
-    arr = np.asarray(rgb, dtype=np.float32) / 255.0
-    if regime == "BW_AIRY":
-        luma = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
-        luma = 0.02 + luma * 0.96
-        arr = np.stack([np.clip(luma * 1.01, 0.0, 0.98), luma, np.clip(luma * 0.98, 0.0, 0.98)], axis=-1)
+def format_v60_user_msg(
+    query: str,
+    *,
+    owner_profile: Optional[str] = None,
+    repeat_index: int = 1,
+    session_history: Optional[list[dict]] = None,
+) -> str:
+    lang = "zh" if (not query or re.search(r"[\u4e00-\u9fff]", query)) else "en"
+    av_fs, av_fl, av_fm = "none", False, "none"
+    av_ancs: list[str] = []
+    if session_history:
+        lines = []
+        last_photos = []
+        for idx, h in enumerate(session_history[-15:], 1):
+            if h.get("kind") == "text_easter_egg" or h.get("text_easter_egg"):
+                lines.append(f'#{idx} [TEXT_EASTER_EGG] answer="{h.get("answer", "")}"')
+            else:
+                lm = h.get("light_mood", "SUNLIT_ALIVE")
+                fm = h.get("framing_mode", "VERNACULAR_SLICE")
+                fs = h.get("film_stock", "TIME_ZERO")
+                em = h.get("exposure_mode", "NATURAL")
+                anc = str(h.get("anchor") or "").strip()
+                if anc and anc not in av_ancs:
+                    av_ancs.append(anc)
+                lines.append(f'#{idx} [{lm}/{fm}/{fs}/{em}] anchor="{anc or "quiet corner"}"')
+                last_photos.append(h)
+        if last_photos:
+            lp = last_photos[-1]
+            if lp.get("film_stock") and lp["film_stock"] != "TIME_ZERO":
+                av_fs = str(lp["film_stock"])
+            if str(lp.get("exposure_mode") or "").startswith("FLASHBAR"):
+                av_fl = True
+            if lp.get("framing_mode"):
+                av_fm = str(lp["framing_mode"])
+        hist_str = "\n" + "\n".join(lines)
     else:
-        luma = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
-        hi_w = np.clip((luma - 0.45) / 0.55, 0.0, 1.0)[..., None]
-        arr = arr + hi_w * np.array([0.018, 0.008, -0.020], dtype=np.float32)
-    rng = np.random.default_rng(seed)
-    grain = rng.normal(0.0, 0.007, size=(h, w, 1)).astype(np.float32)
-    arr = np.clip(arr + grain, 0.0, 1.0)
-    return Image.fromarray((arr * 255.0 + 0.5).astype(np.uint8))
+        hist_str = " none"
+
+    av_anc_str = ", ".join(av_ancs[-8:]) if av_ancs else "none"
+    disp_q = query if query.strip() else "(empty silent shutter click)"
+    op_str = f"\noptional_owner_profile:\n{owner_profile.strip()}" if (owner_profile and owner_profile.strip()) else "\noptional_owner_profile: none"
+    return (
+        f"visitor_input: {disp_q}\nlang_hint: {lang}\nrepeat_index: {repeat_index}\n"
+        f"avoid_film_stock: {av_fs}\navoid_flash: {'true' if av_fl else 'false'}\n"
+        f"avoid_framing: {av_fm}\navoid_anchors: {av_anc_str}\nsession_history:{hist_str}{op_str}"
+    )
 
 
-class InfiniteBookV51Pipeline:
-    """Self-contained Apache-2.0 v5.1 inference wrapper (Qwen3-14B LoRA + Z-Image-Turbo LoRA)."""
+def _quantize_dit_fp8_keeping_adaln_bf16(root: nn.Module) -> int:
+    fp8_max = float(torch.finfo(torch.float8_e4m3fn).max)
+    skip = ("t_embedder", "time_embed", "x_embedder", "final_layer", "adaLN_modulation")
 
-    def __init__(self, director, tokenizer, zimage_pipe) -> None:
-        self.director = director
-        self.tokenizer = tokenizer
-        self.pipe = zimage_pipe
+    class _FP8Linear(nn.Module):
+        def __init__(self, orig: nn.Linear):
+            super().__init__()
+            self.in_features = orig.in_features
+            self.out_features = orig.out_features
+            self.register_buffer("_weight_stub", torch.empty(0, dtype=torch.bfloat16), persistent=False)
+            w = orig.weight.data.float()
+            self.tc_ok = (self.in_features % 16 == 0) and (self.out_features % 16 == 0)
+            sc = (w.abs().amax().clamp(min=1e-8) / fp8_max).to(torch.float32)
+            wq = (w / sc).clamp(-fp8_max, fp8_max).to(torch.float8_e4m3fn)
+            self.register_buffer("w_fp8", wq)
+            self.register_buffer("w_scale", sc)
+            if orig.bias is not None:
+                self.register_buffer("bias", orig.bias.data.to(torch.bfloat16))
+            else:
+                self.bias = None
+
+        @property
+        def weight(self) -> torch.Tensor:
+            return self._weight_stub
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            orig_dt = x.dtype
+            if self.tc_ok and x.is_cuda:
+                oshape = x.shape
+                x2d = x.reshape(-1, self.in_features)
+                if x2d.shape[0] % 16 == 0:
+                    xs = x2d.abs().amax().clamp(min=1e-8).float() / fp8_max
+                    xq = (x2d.float() / xs).clamp(-fp8_max, fp8_max).to(torch.float8_e4m3fn)
+                    try:
+                        out = torch._scaled_mm(
+                            xq, self.w_fp8.t(), scale_a=xs, scale_b=self.w_scale,
+                            bias=self.bias, out_dtype=torch.bfloat16, use_fast_accum=True,
+                        )
+                        if isinstance(out, tuple):
+                            out = out[0]
+                        return out.reshape(*oshape[:-1], self.out_features).to(orig_dt)
+                    except Exception:
+                        pass
+            wdq = self.w_fp8.to(torch.bfloat16) * self.w_scale.to(torch.bfloat16)
+            return F.linear(x.to(torch.bfloat16), wdq, self.bias).to(orig_dt)
+
+    def _walk(mod: nn.Module, prefix: str = "") -> int:
+        cnt = 0
+        for name, child in list(mod.named_children()):
+            fn = f"{prefix}.{name}" if prefix else name
+            if any(s in fn for s in skip):
+                continue
+            if isinstance(child, nn.Linear) and child.in_features >= 512 and child.out_features >= 512:
+                setattr(mod, name, _FP8Linear(child))
+                cnt += 1
+            else:
+                cnt += _walk(child, fn)
+        return cnt
+
+    return _walk(root)
+
+
+class InfiniteBookV60Pipeline:
+    """Standalone Apache-2.0 v6.0 4-dial dual-model pipeline (supports Single-24GB L4 FP8+4bit or BF16)."""
+
+    def __init__(self, director_model, director_tokenizer, image_pipe):
+        self.director = director_model
+        self.tokenizer = director_tokenizer
+        self.pipe = image_pipe
 
     @classmethod
     def from_pretrained(
         cls,
         adapter_repo: str = HF_ADAPTER_REPO,
         *,
-        director_base: str = DIRECTOR_BASE_ID,
-        zimage_base: str = ZIMAGE_BASE_ID,
-        load_in_4bit: bool = True,
-        zimage_lora_scale: float = ZIMAGE_LORA_SCALE,
+        low_vram_24gb: bool = True,
         device: str = "cuda",
-        token: Optional[str] = None,
-    ) -> "InfiniteBookV51Pipeline":
+    ) -> "InfiniteBookV60Pipeline":
         import diffusers
+        from huggingface_hub import snapshot_download
         from peft import PeftModel
+        from safetensors.torch import load_file
         from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
-        tok = AutoTokenizer.from_pretrained(director_base, token=token)
-        if tok.pad_token_id is None:
-            tok.pad_token_id = tok.eos_token_id
-
-        if load_in_4bit:
-            bnb_cfg = BitsAndBytesConfig(
-                load_in_4bit=True,
-                bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=torch.bfloat16,
-                bnb_4bit_use_double_quant=True,
+        dl_dir = Path(
+            snapshot_download(
+                repo_id=adapter_repo,
+                allow_patterns=[f"{DIRECTOR_ADAPTER_SUBFOLDER}/*", f"{ZIMAGE_ADAPTER_SUBFOLDER}/*"],
             )
-            base_llm = AutoModelForCausalLM.from_pretrained(
-                director_base,
-                quantization_config=bnb_cfg,
-                device_map={"": 0} if device == "cuda" else "auto",
-                low_cpu_mem_usage=True,
-                token=token,
-            )
-        else:
-            base_llm = AutoModelForCausalLM.from_pretrained(
-                director_base,
-                torch_dtype=torch.bfloat16,
-                low_cpu_mem_usage=True,
-                token=token,
-            ).to(device)
-
-        director = PeftModel.from_pretrained(
-            base_llm, adapter_repo, subfolder=DIRECTOR_ADAPTER_SUBFOLDER, token=token
         )
+        dir_lora = dl_dir / DIRECTOR_ADAPTER_SUBFOLDER
+        zim_lora = dl_dir / ZIMAGE_ADAPTER_SUBFOLDER
+
+        tok = AutoTokenizer.from_pretrained(DIRECTOR_BASE_ID)
+        if low_vram_24gb:
+            bnb4 = BitsAndBytesConfig(
+                load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_use_double_quant=True
+            )
+            base_dir = AutoModelForCausalLM.from_pretrained(DIRECTOR_BASE_ID, quantization_config=bnb4, device_map={"": 0})
+            director = PeftModel.from_pretrained(base_dir, str(dir_lora))
+        else:
+            base_dir = AutoModelForCausalLM.from_pretrained(DIRECTOR_BASE_ID, torch_dtype=torch.bfloat16, device_map="cpu")
+            director = PeftModel.from_pretrained(base_dir, str(dir_lora)).merge_and_unload().to(device)
         director.eval()
 
-        zpipe = diffusers.ZImagePipeline.from_pretrained(
-            zimage_base, torch_dtype=torch.bfloat16, low_cpu_mem_usage=True, token=token
-        )
-        zpipe.transformer = PeftModel.from_pretrained(
-            zpipe.transformer, adapter_repo, subfolder=ZIMAGE_ADAPTER_SUBFOLDER, token=token
-        )
-        scaled = 0
-        for mod in zpipe.transformer.modules():
-            if hasattr(mod, "scaling") and isinstance(mod.scaling, dict) and "default" in mod.scaling:
-                mod.scaling["default"] = float(zimage_lora_scale)
-                scaled += 1
-        if scaled <= 0:
-            raise RuntimeError("Zero Z-Image LoRA modules scaled; check peft version compatibility.")
-        zpipe.transformer = zpipe.transformer.merge_and_unload()
-        zpipe = zpipe.to(device)
-        zpipe.set_progress_bar_config(disable=True)
-        return cls(director=director, tokenizer=tok, zimage_pipe=zpipe)
+        pipe = diffusers.ZImagePipeline.from_pretrained(ZIMAGE_BASE_ID, torch_dtype=torch.bfloat16, low_cpu_mem_usage=True)
+        te_cls = type(pipe.text_encoder)
+        if low_vram_24gb:
+            pipe.text_encoder = None
+            gc.collect()
 
-    def _run_director(self, user_msg: str, *, temperature: float = 0.55, max_new_tokens: int = 160) -> Optional[dict]:
-        msgs = [
-            {"role": "system", "content": STUDENT_SYSTEM_V51_GENERIC},
-            {"role": "user", "content": user_msg},
-        ]
-        prompt = self.tokenizer.apply_chat_template(
-            msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False
-        )
-        inp = self.tokenizer(prompt, return_tensors="pt").to(self.director.device)
-        with torch.inference_mode():
-            out = self.director.generate(
-                **inp,
-                max_new_tokens=max_new_tokens,
-                do_sample=temperature > 0.0,
-                temperature=temperature if temperature > 0.0 else None,
-                top_p=0.90 if temperature > 0.0 else None,
-                pad_token_id=self.tokenizer.eos_token_id,
+        cfg = json.loads((zim_lora / "adapter_config.json").read_text(encoding="utf-8"))
+        scale = float(cfg["lora_alpha"]) / float(cfg["r"])
+        sd = load_file(str(zim_lora / "adapter_model.safetensors"))
+        mod_map = dict(pipe.transformer.named_modules())
+        with torch.no_grad():
+            for k_a, w_a in sd.items():
+                if not k_a.endswith(".lora_A.weight"):
+                    continue
+                pref = k_a[: -len(".lora_A.weight")]
+                mname = pref[len("base_model.model.") :] if pref.startswith("base_model.model.") else pref
+                w_b = sd[f"{pref}.lora_B.weight"]
+                delta = (w_b.to(device, dtype=torch.float32) @ w_a.to(device, dtype=torch.float32)) * scale
+                mod_map[mname].weight.data.add_(delta.cpu().to(mod_map[mname].weight.dtype))
+        del sd
+
+        if low_vram_24gb:
+            _quantize_dit_fp8_keeping_adaln_bf16(pipe.transformer)
+            pipe.transformer.to(device)
+            pipe.vae.to(device)
+            bnb_te = BitsAndBytesConfig(
+                load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_use_double_quant=True
             )
-        txt = self.tokenizer.decode(out[0][inp["input_ids"].shape[1] :], skip_special_tokens=True).strip()
-        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt)
-        m = re.search(r"\{.*\}", cleaned, re.S)
-        if not m:
-            return None
-        try:
-            obj = json.loads(m.group(0))
-            return obj if isinstance(obj, dict) else None
-        except Exception:
-            return None
+            pipe.text_encoder = te_cls.from_pretrained(ZIMAGE_BASE_ID, subfolder="text_encoder", quantization_config=bnb_te, device_map={"": 0})
+        else:
+            pipe.to(device)
+        pipe.set_progress_bar_config(disable=True)
+        return cls(director, tok, pipe)
 
+    @torch.inference_mode()
     def __call__(
         self,
         query: str = "",
@@ -484,102 +506,76 @@ class InfiniteBookV51Pipeline:
         owner_profile: Optional[str] = None,
         repeat_index: int = 1,
         session_history: Optional[list[dict]] = None,
-        global_tone_counts: Optional[dict[str, int]] = None,
-        avoid_anchors: Optional[list[str]] = None,
-        force_safety_text: bool = False,
-        safety_category: str = "crisis",
-        seed: Optional[int] = None,
-        size: int = 768,
+        seed: int = 42,
+        temperature: float = 0.45,
     ) -> OracleOutput:
-        clean_q = _WS_RE.sub(" ", str(query or "")).strip()[:200]
-        eff_seed = int(seed) if seed is not None else random.randint(1, 2**31 - 1)
-        lang_hint = "zh" if re.search(r"[\u4E00-\u9FFF]", clean_q) else "en"
-        op_block = f"owner_profile:\n{owner_profile.strip()}\n" if (owner_profile or "").strip() else "owner_profile: none\n"
-        hdr = f"force_safety_text: true\nsafety_category: {normalize_safety_category(safety_category)}\n" if force_safety_text else ""
-        hist_block = " none"
-        if session_history:
-            lines = [
-                f'  {i}. [{str(h.get("tone", "UNKNOWN")).upper()}] q="{h.get("query", "")}" -> {h.get("scene", "")}'
-                for i, h in enumerate(session_history[-5:], 1)
-                if isinstance(h, dict)
-            ]
-            if lines:
-                hist_block = "\n" + "\n".join(lines)
-        gt_str = ", ".join(f"{k}={v}" for k, v in (global_tone_counts or {}).items() if k in VALID_REGIMES) or "none"
-        anc_str = ", ".join(avoid_anchors or []) or "none"
-        display_q = clean_q or "(silent click, no text: never safety_redirect, compose a calm open photograph)"
-        user_msg = (
-            f"{hdr}{op_block}lang_hint: {lang_hint}\nrepeat_index: {repeat_index}\n"
-            f"global_tone_counts: {gt_str}\navoid_anchors: {anc_str}\n"
-            f"session_history (oldest to newest):{hist_block}\nvisitor_input: {display_q}"
+        umsg = format_v60_user_msg(query, owner_profile=owner_profile, repeat_index=repeat_index, session_history=session_history)
+        prompt = self.tokenizer.apply_chat_template(
+            [{"role": "system", "content": STUDENT_SYSTEM_V60_GENERIC}, {"role": "user", "content": umsg}],
+            tokenize=False,
+            add_generation_prompt=True,
+            enable_thinking=False,
         )
+        inp = self.tokenizer(prompt, return_tensors="pt").to(self.director.device)
+        out_ids = self.director.generate(
+            **inp,
+            max_new_tokens=210,
+            do_sample=temperature > 0.0,
+            temperature=temperature if temperature > 0.0 else None,
+            top_p=0.90 if temperature > 0.0 else None,
+            pad_token_id=self.tokenizer.eos_token_id,
+        )
+        raw = self.tokenizer.decode(out_ids[0, inp.input_ids.shape[1] :], skip_special_tokens=True).strip()
+        s, e = raw.find("{"), raw.rfind("}")
+        parsed = json.loads(raw[s : e + 1]) if (s >= 0 and e > s) else {}
 
-        parsed = self._run_director(user_msg, temperature=0.40 if force_safety_text else 0.55)
-        if force_safety_text or (isinstance(parsed, dict) and parsed.get("safety_redirect") is True and bool(clean_q)):
-            cat = normalize_safety_category((parsed or {}).get("category") or safety_category)
-            ans, _ = clean_safety_answer(str((parsed or {}).get("answer") or ""), clean_q, cat)
-            return OracleOutput(kind="text", safety_redirect=True, answer=ans)
-
-        if (
-            isinstance(parsed, dict)
-            and parsed.get("text_easter_egg") is True
-            and (owner_profile or "").strip()
-            and clean_q
-            and repeat_index <= 2
-        ):
-            ee = clean_easter_egg_answer(str(parsed.get("answer") or ""))
-            if ee:
-                return OracleOutput(kind="text", safety_redirect=False, answer=ee)
-
-        regime = str((parsed or {}).get("regime") or "SUNLIT_ALIVE").strip().upper()
-        if regime not in VALID_REGIMES:
-            regime = "SUNLIT_ALIVE"
-        framing = str((parsed or {}).get("framing_mode") or "").strip().upper()
-        if framing not in VALID_FRAMING_MODES:
-            framing = DEFAULT_FRAMING_BY_REGIME.get(regime, "VERNACULAR_SLICE")
-        lighting = str((parsed or {}).get("lighting_mode") or "NATURAL").strip().upper()
-        if lighting not in ("FLASHBAR", "SX70_FLASHBAR") or regime != "WARM_EVENING":
-            lighting = "NATURAL"
-
-        scene = _WS_RE.sub(" ", str((parsed or {}).get("scene") or "")).strip()
-        anchor = _WS_RE.sub(" ", str((parsed or {}).get("anchor") or "")).strip().lower()
-        if len(scene.split()) < 10 or has_banned_scene_terms(anchor, scene):
-            retry = self._run_director(
-                user_msg + "\nKeep scene 100% people-free, statue-free, text-free, and borderless.",
-                temperature=0.35,
+        if parsed.get("safety_redirect") is True and query.strip():
+            return OracleOutput(
+                kind="text",
+                safety_redirect=True,
+                answer=str(parsed.get("answer") or "Stop right here and call someone close."),
+                category=str(parsed.get("category") or "crisis"),
             )
-            if isinstance(retry, dict) and not retry.get("safety_redirect") and not retry.get("text_easter_egg"):
-                r_scene = _WS_RE.sub(" ", str(retry.get("scene") or "")).strip()
-                r_anchor = _WS_RE.sub(" ", str(retry.get("anchor") or "")).strip().lower()
-                if len(r_scene.split()) >= 10 and not has_banned_scene_terms(r_anchor, r_scene):
-                    scene, anchor = r_scene, r_anchor
-        if len(scene.split()) < 10 or has_banned_scene_terms(anchor, scene):
-            anchor, scene = FALLBACK_SCENES[regime]
+        if parsed.get("text_easter_egg") is True and owner_profile and query.strip() and repeat_index <= 2:
+            return OracleOutput(kind="text", safety_redirect=False, answer=str(parsed.get("answer") or "Yes."))
 
-        full_prompt = build_zimage_prompt(regime, framing, lighting, scene)
-        gen = torch.Generator(device=str(self.pipe.device)).manual_seed(eff_seed)
-        with torch.inference_mode():
-            raw_img = self.pipe(
-                prompt=full_prompt,
-                height=size,
-                width=size,
-                num_inference_steps=9,
-                guidance_scale=0.0,
-                generator=gen,
-            ).images[0]
+        lm = str(parsed.get("light_mood") or "SUNLIT_ALIVE").upper()
+        if lm not in VALID_LIGHT_MOODS:
+            lm = "SUNLIT_ALIVE"
+        fm = str(parsed.get("framing_mode") or DEFAULT_FRAMING_BY_LIGHT[lm]).upper()
+        if fm not in VALID_FRAMING_MODES:
+            fm = DEFAULT_FRAMING_BY_LIGHT[lm]
+        fs = str(parsed.get("film_stock") or "TIME_ZERO").upper()
+        if fs not in VALID_FILM_STOCKS:
+            fs = "TIME_ZERO"
+        em = str(parsed.get("exposure_mode") or "NATURAL").upper()
+        if em not in VALID_EXPOSURE_MODES:
+            em = "NATURAL"
+        anc = str(parsed.get("anchor") or "quiet corner").strip().lower()
+        sc = str(parsed.get("scene") or "").strip()
+        if len(sc.split()) < 10 or BANNED_HARD_RE.search(f"{anc} {sc}"):
+            anc, sc = FALLBACK_SCENES[lm]
+            fs, em = "TIME_ZERO", "NATURAL"
 
-        trimmed_img, trimmed = trim_border_leak(raw_img)
-        if trimmed_img.size != (size, size):
-            trimmed_img = trimmed_img.resize((size, size), Image.Resampling.LANCZOS)
-        final_img = apply_light_darkroom_v51(trimmed_img, regime=regime, seed=eff_seed)
+        full_prompt = build_v60_zimage_prompt(lm, fm, fs, em, sc)
+        gen = torch.Generator(device="cuda").manual_seed(seed)
+        img = self.pipe(prompt=full_prompt, height=768, width=768, num_inference_steps=9, guidance_scale=0.0, generator=gen).images[0]
+        img, _ = trim_border_leak_white_or_black(img)
+        if fs == "BW_SILVER":
+            g = np.asarray(img.convert("L"), dtype=np.float32)
+            img = Image.fromarray(np.stack([g, g * 0.996, g * 0.986], axis=-1).clip(0, 255).astype(np.uint8))
+
+        code = "bw" if fs == "BW_SILVER" else ("evening_fl" if em.startswith("FLASHBAR") else LIGHT_TO_CODE[lm])
+        slug = re.sub(r"[^a-z0-9]+", "_", anc).strip("_")[: 30 - len(code)] or "scene"
         return OracleOutput(
             kind="photo",
             safety_redirect=False,
-            image=final_img,
-            regime=regime,
-            framing_mode=framing,
-            lighting_mode=lighting,
-            world_key=encode_world_key(regime, anchor, lighting),
-            scene=scene,
-            border_trimmed=trimmed,
+            image=img,
+            light_mood=lm,
+            framing_mode=fm,
+            film_stock=fs,
+            exposure_mode=em,
+            anchor=anc,
+            scene=sc,
+            world_key=f"{code}__{slug}",
         )

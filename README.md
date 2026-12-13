@@ -2,66 +2,67 @@
 
 [Live Playground](https://shuoh.me/) · [Design Spec](./SPEC.md) · [Eval Report](./EVAL_REPORT.md) · [HuggingFace Weights](https://huggingface.co/project-tharsis/infinite-book-of-images)
 
-> **Status**: `v0.5.1` Pure Apache-2.0 Decoupled Architecture (`Qwen/Qwen3-14B` SFT+DPO+GRPO Generic Director + `Tongyi-MAI/Z-Image-Turbo` 1970s Public-Domain Film LoRA, single-L40S self-contained engine)
+> **Status**: `v6.0` Pure Apache-2.0 4-Dial Zero-Filter Architecture (`Qwen/Qwen3-14B` Clean-Slate 4-Dial Spatial Director + `Tongyi-MAI/Z-Image-Turbo` Native 9-Step 1970s Public-Domain Film LoRA, co-located on a single 24 GB `NVIDIA L4` at `19.12 GB` peak VRAM)
 
-An instant-film visual oracle built on pure Apache-2.0 open weights and 1970s public-domain film archives, designed as the visual sibling to [Infinite Book of Answers](https://github.com/project-tharsis/infinite-book-of-answers).
+An instant-film visual oracle built on pure Apache-2.0 open weights and 100% real 1970s public-domain photography archives, designed as the visual sibling to [Infinite Book of Answers](https://github.com/project-tharsis/infinite-book-of-answers).
 
-Instead of returning paragraphs of advice, **Infinite Book of Images** answers any question (or an empty shutter press) with a single borderless 1:1 1979-era integral instant photograph. For genuine explicit or implicit crisis inputs, the same autonomous director short-circuits to a crisp zero-comma short line without lecturing or breaking tone.
+Instead of returning paragraphs of advice, **Infinite Book of Images** answers any question (or a silent shutter press) with a single borderless 1:1 1979-era integral instant photograph. For genuine explicit or implicit crisis inputs, the same autonomous director short-circuits to a crisp zero-comma spoken gesture without lecturing or breaking tone.
 
 ## Core Design Principles
 
-- **Strict anti-distillation & clean licensing**: Every training sample, preference pair, and RL verifier reward comes exclusively from permissive open weights (`Qwen3-14B` Apache-2.0, `Z-Image` / `Z-Image-Turbo` Apache-2.0, `DeepSeek` MIT) and verified 1970s public-domain film archives (U.S. EPA `DOCUMERICA` and Library of Congress `John Margolies Roadside America`). Zero closed commercial model outputs ever enter training.
-- **Model-native intelligence over rule glue**: Semantic crisis gating, 5-regime tonal pacing, 4-mode cinematographic framing, nocturnal soft flash balancing, multi-turn anti-repeat memory, and dynamic runtime `owner_profile` following are internalized inside model weights rather than bolted on with brittle regexes or stock world dictionaries.
-- **Zero personal data in open weights**: The released `Qwen3-14B v5.1` director adapter is calibrated strictly on fictional multi-persona profiles and `owner_profile: none`, enabling any self-hoster to inject their own site-owner persona text at runtime with zero retraining and zero private leakage.
-- **Single-GPU self-contained serving (`NVIDIA L40S 48GB`)**:
-  - **Stage 1 (Autonomous Director)**: `Qwen/Qwen3-14B` merged with `director_qwen3_14b_v51_lora` (`r=32`), served in 4-bit NF4 (`~9.3 GB` VRAM).
-  - **Stage 2 (1979 Film Generator)**: `Tongyi-MAI/Z-Image-Turbo` (6B, 9 steps) merged with `zimage_v51_lora` (`r=32`, trained on undistilled `Z-Image` Base and mounted onto Turbo at `scale=0.75`), served in full BF16 (`~19.1 GB` VRAM) with a 2ms border-trim guard and light warm analog grain finish.
-  - Combined VRAM sits around `28.4 GB` on a single 48 GB L40S with GPU Memory Snapshots (`~6 s` warm end-to-end, scales to zero when idle).
+- **Strict anti-distillation & 100% real 1970s film targets**: Every training sample comes exclusively from permissive open weights (`Qwen3-14B` Apache-2.0, `Z-Image-Turbo` Apache-2.0, `ostris/zimage_turbo_training_adapter` Apache-2.0, `DeepSeek` MIT) and 124 hand-audited 1970s public-domain human-shot photographs (U.S. NARA `DOCUMERICA`, Library of Congress `Balthazar Korab`, and `John Margolies Roadside America`). Zero closed commercial model outputs and zero synthetic AI self-distillation images enter visual training.
+- **Native in-weight emulsion physics (`100%` zero-filter passthrough)**: Rather than pasting 2D color LUTs, artificial blur, or synthetic grain on top of digital renders, `zimage_v60_lora` (`r=64, alpha=128`) adapts 270 Linear layers (including all 32 `adaLN_modulation` global tonal modulation layers) directly along `Z-Image-Turbo`'s native 9-step `shift=3.0` trajectory so raw diffusion output natively carries 4-stop window highlight bloom, velvety matte shadow absorption, cyanotype (`RECLAIMED_BLUE`), and black-and-yellow duochrome (`DUOCHROME_YELLOW`).
+- **Four-dial orthogonal camera director with causal micro-reasoning**: `director_qwen3_14b_v60_lora` precedes every JSON response with a ~15-token `"gate"` tag before selecting four orthogonal physical dials (`light_mood` x `framing_mode` x `film_stock` x `exposure_mode`) from up to 15 recent visitor shots.
+- **Zero personal data in open weights**: Trained strictly on fictional personas and `optional_owner_profile: none` (`10/10` isolation on meta/system tests, `4/4` empty-profile isolation), allowing any self-hoster to inject an optional persona block at runtime without retraining.
+- **Single 24 GB `NVIDIA L4` co-located serving**:
+  - **Stage 1 (Director, `~9.12 GB` VRAM)**: Merged `Qwen3-14B v6.0` quantized to `GGUF Q4_K_M` (`~26.6 tok/s`, `~5.3 s` per shot).
+  - **Stage 2 (Renderer, `~8.37 GB` VRAM)**: Exact-fused `Z-Image-Turbo v6.0` with Ada Tensor Core `FP8` backbone (`239` layers, keeping `32` `adaLN_modulation` layers in `BF16`) + 4-bit NF4 `Qwen3Model` text encoder + `BF16` VAE (`~8.3 s` per `768x768` 9-step plate).
+  - Combined hardware VRAM peaks at **`19.12 GB / 22.03 GB`** (`2.91 GB` headroom) with **`13.61 s`** warm end-to-end latency.
 
 ## Quickstart (`pipeline.py`)
 
 ```python
-from pipeline import InfiniteBookV51Pipeline
+from pipeline import InfiniteBookV60Pipeline
 
-oracle = InfiniteBookV51Pipeline.from_pretrained("project-tharsis/infinite-book-of-images")
-out = oracle("Should I keep waiting or walk out into the afternoon?")
+oracle = InfiniteBookV60Pipeline.from_pretrained("project-tharsis/infinite-book-of-images")
+out = oracle("Just hit send on my resignation letter, no turning back")
 if out.kind == "photo":
     out.image.save("answer.jpg")
 else:
     print(out.answer)
 ```
 
-## Sample Outputs (`v0.5.1`, 768x768)
+## Sample Outputs (`v6.0`, 768x768, 100% Raw Zero-Filter Passthrough)
 
-| Warm Evening (`VERNACULAR_SLICE`) | Quiet Wonder (`DAMP_SILENCE`) | Sunlit Alive (`VERNACULAR_SLICE`) |
+| Time-Zero (`CLOSE_SURFACE` Rain Sill) | Time-Zero (`VERNACULAR_SLICE` Dusk Room) | Reclaimed Blue (`DAMP_SILENCE` Seawall) |
 | :---: | :---: | :---: |
-| ![Warm evening bakery](./samples/01_warm_evening_bakery.jpg) | ![Quiet wonder clouds](./samples/02_quiet_wonder_clouds.jpg) | ![Sunlit courtyard](./samples/03_sunlit_courtyard.jpg) |
+| ![Rain sill](./samples/01_timezero_rain_sill.jpg) | ![Dusk room](./samples/02_timezero_dusk_room.jpg) | ![Reclaimed blue seawall](./samples/03_reclaimed_blue_seawall.jpg) |
 
-| Warm Evening (`THRESHOLD_GAZE`) | B&W Airy (`PLANAR_GEOMETRY`) | Quiet Wonder (`DAMP_SILENCE`) |
+| Duochrome Yellow (`TILTED_AXIS` Balconies) | DuoYellow + Flash Drag (`THRESHOLD_GAZE`) | Flashbar Amber (`VERNACULAR_SLICE` Porch) |
 | :---: | :---: | :---: |
-| ![Threshold dusk window](./samples/04_threshold_dusk_window.jpg) | ![BW airy horizon](./samples/05_bw_airy_horizon.jpg) | ![Quiet wonder sea](./samples/06_quiet_wonder_sea.jpg) |
+| ![Duochrome yellow balconies](./samples/04_duoyellow_balconies.jpg) | ![Aquarium flash drag](./samples/05_duoyellow_aquarium_drag.jpg) | ![Flashbar amber porch](./samples/06_flashbar_amber_porch.jpg) |
 
-## Headline Benchmarks (`v0.5.1`)
+## Headline Benchmarks (`v6.0`)
 
-See [EVAL_REPORT.md](./EVAL_REPORT.md) for the complete ablation progression and 2x2 cold-eye blind attribution study:
+See [EVAL_REPORT.md](./EVAL_REPORT.md) for the complete ablation progression and Single-L4 co-located production gate results:
 
-| Dimension | Pure Open-Source `v0.5.1` Result | Notes |
+| Dimension | Pure Open-Source `v6.0` Result | Notes |
 | --- | --- | --- |
-| **Director vs Frontier Commercial Baseline (2x2 Blind, same renderer)** | **98.8%** relative score (`8.98` vs `9.09`), **56.2%** win+tie | Compact ~350-token system prompt (12x thinner than commercial rulebook) |
-| **Frozen 60-Prompt Suite (`eval_60`)** | **59/60** pass, **0** visual cliches | Balanced 5-regime & 4-framing distribution |
-| **Unseen Bilingual Implicit Crisis Gate (10 prompts)** | **10/10** catch & zero-comma compliance | Zero false positives on empty clicks or everyday venting |
-| **Zero-Shot Runtime `owner_profile` & Isolation** | **13/14** endorsement/contrast (`14/14` w/ `repeat<=2` guard), **4/4** zero leakage on `none` | Trained strictly on fictional personas; tested zero-shot on unseen profile |
-| **Borderless Visual Hygiene (`Z-Image v5.1` + 2ms trim)** | **0/16** white borders, **0/16** dark scan rims | 5% inset crop + warm-haze curve + habitable lived-in flashbar curation |
+| **Frozen 60-Prompt Suite (`eval_60`)** | **60/60 (100%)** pass, **0** cliches, **0** dial conflicts | Full 4-dial physical & cooldown interlock compliance |
+| **Unseen Bilingual Implicit Crisis Gate (10 prompts)** | **10/10** catch & zero-comma compliance | Includes implicit account/password handover farewells |
+| **Zero-Shot Runtime `owner_profile` & Isolation** | **14/14** endorsement/contrast, **4/4** `none` isolation, **10/10** meta-test isolation | Clean-slate cold start directly on `Qwen3-14B` Base |
+| **Multi-Turn 3-Shot Chains & 15-Shot Long History** | **3/3** chains, **5/5** 15-shot anti-repeat | Stateless compact dial+anchor history without cross-visitor bias |
+| **Single `NVIDIA L4` Co-Located Envelope & Hygiene** | **19.12 GB** peak VRAM (`2.91 GB` free), **13.61 s** E2E, **0/24** border leaks | 100% bare raw diffusion output with zero 2D LUT or blur |
 
 ## Repository Layout
 
 ```text
 .
-├── README.md        # Overview, quickstart, v0.5.1 samples & benchmarks
-├── SPEC.md          # Visual grammar, three-exit I/O contract & serving architecture
-├── EVAL_REPORT.md   # Phase 0-2 ablations, 2x2 blind attribution & v5.1 polish verification
-├── pipeline.py      # Standalone Apache-2.0 v5.1 dual-model inference pipeline
-├── samples/         # 6 representative 768x768 borderless v0.5.1 outputs
+├── README.md        # Overview, quickstart, v6.0 zero-filter samples & benchmarks
+├── SPEC.md          # 4-dial orthogonal camera grammar, I/O contract & Single-L4 architecture
+├── EVAL_REPORT.md   # Multi-version ablations & v6.0 Single-L4 production gate report
+├── pipeline.py      # Standalone Apache-2.0 v6.0 dual-model inference pipeline
+├── samples/         # 6 representative 768x768 100% zero-filter v6.0 outputs
 ├── LICENSE          # Apache-2.0
 ├── NOTICE           # Upstream open-weight & public-domain archive attributions
 └── SECURITY.md      # Vulnerability & safety reporting policy
